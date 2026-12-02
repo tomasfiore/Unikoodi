@@ -404,6 +404,10 @@ function renderModelInfo() {
   $('modelInfo').replaceChildren(
     h('div', {}, `checkpoint `, h('b', {}, r.checkpoint), r.stage ? ` · stage ${r.stage}` : '', r.step !== null && r.step !== undefined ? ` · step ${r.step}` : ''),
     h('div', {}, `${r.layers.length - 1} transformer layers; reading 125-character windows (depth-3 branches).`),
+    h('div', { style: { fontWeight: 600, color: r.commercial_use ? 'var(--ok)' : 'var(--bad)' } },
+      r.commercial_use ? `commercial use allowed (${r.licence_mode} training data)`
+        : r.licence_mode ? 'research only: trained on non-commercial data'
+        : 'licence of training data not recorded: treat as research only'),
     r.stage === 'pretrain' ? h('div', { class: 'err' }, 'Emotion and colour heads are not trained yet at this stage — colours are noise. Guesses are meaningful.') : null,
     h('div', { style: { marginTop: '.3rem' } }, `detection thresholds: ${thr}`),
   );

@@ -28,6 +28,22 @@ COLOURS = {
 }
 COLOUR_NAMES = list(COLOURS)
 
+# Emotion -> colour, after Plutchik's wheel of emotions (joy yellow, trust green, sadness
+# blue, disgust purple, anger red, anticipation orange; fear and surprise are dark green
+# and light blue on the wheel, here black and white so every emotion has its own colour).
+# Used as the colour targets in "commercial" training, which avoids the non-commercial
+# NRC lexicons.
+EMOTION_COLOURS = {
+    "anger": "red", "anticipation": "orange", "disgust": "purple", "fear": "black",
+    "joy": "yellow", "sadness": "blue", "surprise": "white", "trust": "green", "neutral": "grey",
+}
+
+# Data sources per licence mode (see unikoodi.licences).
+LICENCE_SOURCES = {
+    "commercial": ["goemotions", "xed", "gutenberg", "wikipedia"],
+    "research": ["goemotions", "xed", "gutenberg", "wikipedia", "dair-emotion", "nrc-colour", "nrc-emotion"],
+}
+
 # GoEmotions' 28 labels mapped onto Plutchik's wheel.
 GO_NAMES = ["admiration", "amusement", "anger", "annoyance", "approval", "caring", "confusion",
             "curiosity", "desire", "disappointment", "disapproval", "disgust", "embarrassment",

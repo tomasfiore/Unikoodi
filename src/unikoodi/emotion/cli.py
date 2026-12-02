@@ -34,7 +34,7 @@ def cmd_train(args):
     run(start=args.start, pretrain_steps=args.pretrain_steps, sft_epochs=args.sft_epochs,
         rl_steps=args.rl_steps, dim=args.dim, layers=args.layers, heads=args.heads,
         threads=args.threads, seed=args.seed, limit=args.limit, resume=args.resume,
-        neutral_per_source=args.neutral_per_source, balance=not args.no_balance)
+        neutral_per_source=args.neutral_per_source, balance=not args.no_balance, licence=args.licence)
 
 
 def cmd_analyse(args):
@@ -67,6 +67,9 @@ def main(argv=None):
     t.add_argument("--neutral-per-source", type=int, default=6000,
                    help="neutral prose openings per Wikipedia (Simple English, Finnish); 0 = none")
     t.add_argument("--no-balance", action="store_true", help="don't repeat Finnish items to match English")
+    t.add_argument("--licence", choices=["commercial", "research"], default="commercial",
+                   help="commercial (default): only commercially usable data, colours from emotions; "
+                        "research: adds dair-ai/emotion and the NRC lexicons (non-commercial terms)")
     t.add_argument("--resume", action="store_true",
                    help="continue an interrupted run from models/resume.pt (its settings win)")
     t.set_defaults(func=cmd_train)

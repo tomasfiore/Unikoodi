@@ -1,0 +1,47 @@
+unikoodi
+Copyright (c) 2026 Unikoodi contributors. Licensed under the MIT License (see LICENSE).
+
+unikoodi ships code only. Its scripts can download third-party data, and models it trains
+are built from such data. When you use, train on or redistribute that data — or
+redistribute a model trained in the default "commercial" licence mode — keep these
+attributions:
+
+  GoEmotions — Apache License 2.0
+    Demszky, Movshovitz-Attias, Ko, Cowen, Nemade, Ravi (2020). GoEmotions: A Dataset of
+    Fine-Grained Emotions. Google Research.
+    https://github.com/google-research/google-research/tree/master/goemotions
+
+  XED — Creative Commons Attribution 4.0 International (CC BY 4.0)
+    Öhman, Pàmies, Kajava, Tiedemann (2020). XED: A Multilingual Dataset for Sentiment
+    Analysis and Emotion Detection. COLING 2020. https://github.com/Helsinki-NLP/XED
+
+  Wikipedia — Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0)
+    Text from Wikipedia (Simple English and Finnish editions), https://dumps.wikimedia.org.
+    Redistributing Wikipedia text, including digested .unit files, requires attribution
+    and the same licence.
+
+  Project Gutenberg — public domain texts
+    Texts from Project Gutenberg, https://www.gutenberg.org. unikoodi removes the Project
+    Gutenberg licence and trademark text; only books whose authors and translators died
+    more than 70 years ago are used for commercial training.
+
+  FineWeb-Edu — Open Data Commons Attribution License (ODC-By 1.0)
+    Penedo et al. (2024). https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu
+
+  TinyStories — Community Data License Agreement Sharing 1.0 (CDLA-Sharing-1.0)
+    Eldan & Li (2023). https://huggingface.co/datasets/roneneldan/TinyStories
+
+Non-commercial sources, used only in the opt-in "research" licence mode
+(`unikoodi emotion train --licence research`); models trained that way must not be used
+commercially:
+
+  dair-ai/emotion — "for educational and research purposes only"
+    Saravia et al. (2018). CARER. https://huggingface.co/datasets/dair-ai/emotion
+
+  NRC Word-Colour Association Lexicon and NRC Emotion Lexicon (with translations) —
+  non-commercial research use; commercial licences from the National Research Council
+  Canada. Mohammad (2011); Mohammad & Turney (2013).
+  https://saifmohammad.com/WebPages/lexicons.html
+
+The machine-readable version of this list is unikoodi.licences.SOURCES.
+This notice records the sources' stated terms; it is not legal advice.

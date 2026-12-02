@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .. import paths
+from ..licences import book_copyright
 from ..unit import UnitWriter
 from .text import _DISAMBIGUATION, book_text, clean_text, clean_wikitext, gutenberg_meta, repair_mojibake
 from .writers import DocumentWriter
@@ -84,20 +85,41 @@ def _lower_priority():
     os.nice(10)
 
 
+def catalogue_authors(title: str) -> str | None:
+    """The Gutenberg catalogue's "Authors" entry (with life years) for a title, if the catalogue
+    (library/books/world/pg_catalog.csv, fetched by scripts/download_world_books.py) is present."""
+    import csv
+    catalogue = paths.data_dir() / "books" / "world" / "pg_catalog.csv"
+    if not catalogue.exists() or not title:
+        return None
+    want = title.strip().lower()
+    with open(catalogue, encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            if row["Type"] == "Text" and row["Title"].split("\n")[0].strip().lower() == want:
+                return row["Authors"]
+    return None
+
+
 def digest_books(out_dir: Path | None = None) -> list:
-    """Every library/books/*.txt as its own .unit file, with title/author/language in the header."""
+    """Every library/books/*.txt as its own .unit file, with title/author/language in the header.
+
+    The header's "copyright" says whether the book is public domain in life+70 countries too
+    (see unikoodi.licences.book_copyright); commercial training uses only those.
+    """
     out_dir = Path(out_dir) if out_dir else paths.units_dir() / "books"
     out_dir.mkdir(parents=True, exist_ok=True)
     headers = []
     for path in sorted((paths.data_dir() / "books").glob("*.txt")):
         raw = path.read_text(encoding="utf-8", errors="replace")
+        meta = gutenberg_meta(raw)
+        status = book_copyright(catalogue_authors(meta.get("title", "")), raw[:5000])
         with UnitWriter(out_dir / f"{path.stem}.unit",
-                        extra={"source": "gutenberg", "file": path.name, **gutenberg_meta(raw)}) as w:
+                        extra={"source": "gutenberg", "file": path.name, **meta, "copyright": status}) as w:
             w.write(book_text(raw))
         header = w.header
         headers.append(header)
         print(f"{path.stem:<26} {header['length']:>9,} chars  depth {header['depth']:>2}  "
-              f"{header['extra'].get('title', '')[:40]}")
+              f"{status:<13} {header['extra'].get('title', '')[:40]}")
     return headers
 
 
@@ -120,7 +142,8 @@ def digest_world_books(out_dir: Path | None = None) -> list:
         dest.parent.mkdir(parents=True, exist_ok=True)
         with UnitWriter(dest, extra={"source": "gutenberg", "id": book["id"], "title": book["title"][:200],
                                      "authors": book["authors"][:200], "language": book["language"],
-                                     "era": book["era"], "year": book["year"]}) as w:
+                                     "era": book["era"], "year": book["year"],
+                                     "copyright": book_copyright(book["authors"], raw[:5000])}) as w:
             w.write(text)
         headers.append(w.header)
     print(f"digested {len(headers)} books into {out_dir}" + (f"; skipped {len(skipped)} near-empty" if skipped else ""))

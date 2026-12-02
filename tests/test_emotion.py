@@ -126,5 +126,17 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(kids[4]["intensity"], 0.0)
 
 
+class EmotionColourTargetTests(unittest.TestCase):
+    def test_colours_follow_emotions(self):
+        from unikoodi.emotion.config import COLOUR_NAMES, EMOTION_COLOURS
+        from unikoodi.emotion.data import emotion_colour_target, labels_vector
+        anger = emotion_colour_target(labels_vector(["anger"]))
+        self.assertEqual(COLOUR_NAMES[anger.index(1.0)], "red")
+        mixed = emotion_colour_target(labels_vector(["joy", "trust"]))
+        self.assertAlmostEqual(mixed[COLOUR_NAMES.index("yellow")], 0.5)
+        self.assertAlmostEqual(mixed[COLOUR_NAMES.index("green")], 0.5)
+        self.assertEqual(len(set(EMOTION_COLOURS.values())), len(EMOTION_COLOURS))  # one colour each
+
+
 if __name__ == "__main__":
     unittest.main()

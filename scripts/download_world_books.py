@@ -5,6 +5,8 @@
     python scripts/download_world_books.py --plan-only     # show the selection, download nothing
 
 Selection (from the catalogue's language and author birth/death years):
+  copyright  by default only books whose every author and translator died more than 70 years
+             ago (free in life+70 countries too); --copyright any adds US-only public domain
   eras       ancient (< 500), medieval (500-1500), early modern (1500-1800),
              19th century (1800-1900), 20th century (1900-), unknown
   per era    up to --per-era books for each language, literature first (fiction, poetry,
@@ -27,6 +29,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from unikoodi import paths
+from unikoodi.licences import book_copyright
 
 OUT = paths.data_dir() / "books" / "world"
 CATALOG = OUT / "pg_catalog.csv"
@@ -59,7 +62,7 @@ def era_of(year) -> str:
     return next(name for name, lo, hi in ERAS if lo <= year < hi)
 
 
-def plan(per_era: int, rare_limit: int) -> list:
+def plan(per_era: int, rare_limit: int, copyright: str = "public-domain") -> list:
     rows = [r for r in csv.DictReader(open(CATALOG, encoding="utf-8")) if r["Type"] == "Text"]
     by_lang = {}
     for r in rows:
@@ -69,6 +72,12 @@ def plan(per_era: int, rare_limit: int) -> list:
         by_lang.setdefault(langs[0], []).append(r)
     chosen = []
     for _lang, books in sorted(by_lang.items()):
+        for r in books:
+            r["_copyright"] = book_copyright(r["Authors"])
+        if copyright == "public-domain":  # leave out what is still protected in life+70 countries
+            books = [r for r in books if r["_copyright"] == "public domain"]
+        if not books:
+            continue
         for r in books:
             r["_year"] = author_year(r["Authors"])
             r["_era"] = era_of(r["_year"])
@@ -123,11 +132,14 @@ def main():
     ap.add_argument("--per-era", type=int, default=3)
     ap.add_argument("--rare-limit", type=int, default=8)
     ap.add_argument("--plan-only", action="store_true")
+    ap.add_argument("--copyright", choices=["public-domain", "any"], default="public-domain",
+                    help="public-domain (default): only books whose authors and translators all died more "
+                         "than 70 years ago; any: also books that are public domain in the US only")
     args = ap.parse_args()
     if not CATALOG.exists():
         OUT.mkdir(parents=True, exist_ok=True)
         urllib.request.urlretrieve(f"{MIRROR}/cache/epub/feeds/pg_catalog.csv", CATALOG)
-    chosen = plan(args.per_era, args.rare_limit)
+    chosen = plan(args.per_era, args.rare_limit, args.copyright)
     langs = sorted({r["Language"] for r in chosen})
     print(f"{len(chosen)} books in {len(langs)} languages")
     for era in [e for e, _, _ in ERAS] + ["unknown"]:
@@ -143,7 +155,8 @@ def main():
             if status in ("ok", "have"):
                 manifest.append({"id": int(r["Text#"]), "title": r["Title"], "authors": r["Authors"],
                                  "language": r["Language"].strip(), "era": r["_era"], "year": r["_year"],
-                                 "file": f"{r['Language'].strip()}/{r['Text#']}.txt"})
+                                 "file": f"{r['Language'].strip()}/{r['Text#']}.txt",
+                                 "copyright": r["_copyright"]})
             if status not in ("have",):
                 print(f"[{done}/{len(chosen)}] {status:<22} {r['Language']:<4} {r['Title'][:60]}", flush=True)
     (OUT / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")

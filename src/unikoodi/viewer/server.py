@@ -144,6 +144,8 @@ def analyse(text: str, name: str) -> dict:
         "checkpoint": name,
         "stage": c.extra.get("stage"),
         "step": c.extra.get("step"),
+        "licence_mode": c.extra.get("licence_mode"),
+        "commercial_use": c.extra.get("commercial_use"),
         "depth": unit.depth(),
         "guesses": eager,  # otherwise the page asks /api/guesses per 125-character window
         "layers": layers + [final],

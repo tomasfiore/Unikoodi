@@ -19,8 +19,9 @@ import time
 import torch
 import torch.nn.functional as F
 
+from ..licences import commercial_use, describe
 from ..unit import BRANCH
-from .config import COLOURS, EMOTIONS, FINAL, LABELS, LIVE, METRICS, MODEL_DIR, SEGMENT, WINDOW
+from .config import COLOURS, EMOTIONS, FINAL, LABELS, LICENCE_SOURCES, LIVE, METRICS, MODEL_DIR, SEGMENT, WINDOW
 from .data import ColourLexicon, build_datasets, load_books
 from .model import FORMAT, MASK, PAD, SPECIALS, CharVocab, EmotionColourModel, atomic_save, load, save
 
@@ -58,9 +59,12 @@ def trim_metrics(stage: str, step: int):
     METRICS.write_text("".join(k + "\n" for k in kept), encoding="utf-8")
 
 
+SNAPSHOT_TERMS: dict = {}  # licence terms of the current run, copied into every snapshot
+
+
 def snapshot(model, vocab, stage: str, step: int):
     """Save the model as it is right now to models/live.pt for the viewer."""
-    save(model, vocab, LIVE, extra={"stage": stage, "step": step}, quiet=True)
+    save(model, vocab, LIVE, extra={"stage": stage, "step": step, **SNAPSHOT_TERMS}, quiet=True)
 
 
 def _rounded(report: dict, digits: int = 4) -> dict:
@@ -392,16 +396,20 @@ def _model_from(point: dict):
 def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3, rl_steps: int = 1000,
         dim: int = 192, layers: int = 4, heads: int = 4, threads: int = 0, seed: int = 0,
         limit: int | None = None, resume: bool = False, neutral_per_source: int = 6000,
-        balance: bool = True):
+        balance: bool = True, licence: str = "commercial"):
     """Train from `start` ("pretrain", "sft" or "rl") to the final checkpoint.
 
     Later stages reuse the checkpoint the previous stage saved in MODEL_DIR.
     `limit` trains on a small subset (quick end-to-end checks).
     `resume` continues an interrupted run from models/resume.pt with that run's settings.
+    `licence` "commercial" (default) trains only on commercially usable data, with colours
+    from the emotion labels; "research" adds dair-ai/emotion and the NRC lexicons, whose
+    terms forbid commercial use. Every checkpoint records the sources and what they allow.
     """
     settings = dict(start=start, pretrain_steps=pretrain_steps, sft_epochs=sft_epochs,
                     rl_steps=rl_steps, dim=dim, layers=layers, heads=heads, threads=threads,
-                    seed=seed, limit=limit, neutral_per_source=neutral_per_source, balance=balance)
+                    seed=seed, limit=limit, neutral_per_source=neutral_per_source, balance=balance,
+                    licence=licence)
     point = None
     if resume:
         if not RESUME.exists():
@@ -413,11 +421,18 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
     random.seed(s["seed"])
     torch.manual_seed(s["seed"])
     torch.set_num_threads(s["threads"] or os.cpu_count())
-    lex = ColourLexicon()
-    print(f"colour lexicon: {len(lex.words)} words with a colour")
-    train, val = build_datasets(lex, s["limit"], s.get("neutral_per_source", 0), s.get("balance", False))
+    mode = s.get("licence", "research")
+    sources = LICENCE_SOURCES[mode]
+    terms = {"licence_mode": mode, "sources": describe(sources), "commercial_use": commercial_use(sources)}
+    print(f"licence mode {mode}: {', '.join(sources)} -> commercial use "
+          f"{'allowed' if terms['commercial_use'] else 'NOT allowed'}")
+    lex = ColourLexicon() if mode == "research" else None
+    train, val = build_datasets(lex, s["limit"], s.get("neutral_per_source", 0), s.get("balance", False), mode)
     print(f"data: {len(train)} train, {len(val)} val; "
-          f"{sum(it['col'] is not None for it in train)} train texts have lexicon colours")
+          f"{sum(it['col'] is not None for it in train)} train texts have colour targets")
+    books = lambda: load_books(public_domain_only=mode == "commercial")  # noqa: E731
+    SNAPSHOT_TERMS.clear()
+    SNAPSHOT_TERMS.update(terms)
 
     pre_path, sft_path = MODEL_DIR / "pretrain.pt", MODEL_DIR / "sft.pt"
     if point:
@@ -440,21 +455,21 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
         if point:
             model, vocab = _model_from(point)
         else:
-            vocab = CharVocab.build(load_books() + [it["text"] for it in train])
+            vocab = CharVocab.build(books() + [it["text"] for it in train])
             model = EmotionColourModel(len(vocab), d=s["dim"], layers=s["layers"], heads=s["heads"])
         holder.update(model=model, vocab=vocab)
         print(f"model: {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters, "
               f"vocab {len(vocab)}")
-        pretrain(model, vocab, load_books(), [it["text"] for it in train], s["pretrain_steps"],
+        pretrain(model, vocab, books(), [it["text"] for it in train], s["pretrain_steps"],
                  state=resume_at("pretrain"), checkpoint=checkpoint)
-        save(model, vocab, pre_path, extra={"stage": "pretrain", "step": s["pretrain_steps"]})
+        save(model, vocab, pre_path, extra={"stage": "pretrain", "step": s["pretrain_steps"], **terms})
     else:
         model, vocab = _model_from(point) if point else load(sft_path if first == "rl" else pre_path)[:2]
         holder.update(model=model, vocab=vocab)
 
     if first in ("pretrain", "sft"):
         sft(model, vocab, train, val, s["sft_epochs"], state=resume_at("sft"), checkpoint=checkpoint)
-        save(model, vocab, sft_path, extra={"stage": "sft"})
+        save(model, vocab, sft_path, extra={"stage": "sft", **terms})
     if s["rl_steps"]:
         rl(model, vocab, train, val, s["rl_steps"], state=resume_at("rl"), checkpoint=checkpoint)
 
@@ -463,6 +478,6 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
     tuned = macro_f1(probs, Y, thr)
     print(f"final val {json.dumps(_rounded(report, 3))}; macro_f1 with tuned thresholds {tuned:.3f}")
     save(model, vocab, FINAL, thr, {"stage": "final", "val": report, "val_tuned_f1": tuned,
-                                    "settings": settings})
+                                    "settings": settings, **terms})
     log_metric(stage="final", event="done", val_tuned_f1=round(tuned, 4), **_rounded(report))
     RESUME.unlink(missing_ok=True)

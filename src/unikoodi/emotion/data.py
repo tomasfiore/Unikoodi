@@ -153,12 +153,19 @@ def gutenberg_body(text: str) -> str:
     return re.sub(r"\s+", " ", body).strip()
 
 
-def load_books() -> list:
-    return [gutenberg_body(p.read_text(encoding="utf-8", errors="replace"))
-            for p in sorted((LIB / "books").glob("*.txt"))]
+def load_books(public_domain_only: bool = False) -> list:
+    """Book bodies for language pretraining; optionally without COPYRIGHTED Gutenberg eBooks."""
+    from ..licences import COPYRIGHTED_EBOOK
+    out = []
+    for p in sorted((LIB / "books").glob("*.txt")):
+        raw = p.read_text(encoding="utf-8", errors="replace")
+        if public_domain_only and COPYRIGHTED_EBOOK.search(raw[:5000]):
+            continue
+        out.append(gutenberg_body(raw))
+    return out
 
 
-def neutral_prose(per_source: int, seed: int = 0) -> list:
+def neutral_prose(per_source: int, seed: int = 0, public_domain_only: bool = False) -> list:
     """Encyclopedia and book openings labelled neutral: the model's counterweight to the
     emotional dialogue (subtitles, comments, tweets) the labelled datasets consist of.
 
@@ -188,7 +195,8 @@ def neutral_prose(per_source: int, seed: int = 0) -> list:
             if first:
                 rows.append((first[0], labels_vector(["neutral"]), f"wiki-{lang}"))
     from ..unit import Unit
-    books = sorted((units / "books").glob("*.unit"))
+    books = [p for p in sorted((units / "books").glob("*.unit"))
+             if not public_domain_only or Unit.peek(p)["extra"].get("copyright") == "public domain"]
     per_book = max(1, per_source // 4 // max(1, len(books)))
     for path in books:
         lang = "fi" if path.stem.endswith("_fi") else "en"
@@ -197,14 +205,29 @@ def neutral_prose(per_source: int, seed: int = 0) -> list:
     return rows
 
 
+def emotion_colour_target(y: list) -> list:
+    """Colour distribution from emotion labels via EMOTION_COLOURS (no lexicon needed)."""
+    from .config import EMOTION_COLOURS
+    acc = [0.0] * len(COLOURS)
+    for k, on in enumerate(y):
+        if on:
+            acc[COLOUR_NAMES.index(EMOTION_COLOURS[LABELS[k]])] += 1.0
+    s = sum(acc)
+    return [a / s for a in acc] if s else None
+
+
 def language_of(src: str) -> str:
     return "fi" if src.endswith("-fi") or src.endswith("_fi") else "en"
 
 
-def build_datasets(lex: ColourLexicon, limit: int | None = None, neutral_per_source: int = 0,
-                   balance: bool = False):
+def build_datasets(lex: ColourLexicon | None, limit: int | None = None, neutral_per_source: int = 0,
+                   balance: bool = False, licence: str = "research"):
     """Train and validation items: {"text", "y" (9 labels), "src", "lang", "col" (11 colours or None)}.
 
+    lex:                word-colour lexicon for colour targets; None = colours from the emotion
+                        labels (EMOTION_COLOURS), as "commercial" training does.
+    licence:            "commercial" leaves out non-commercial sources (dair-ai/emotion) and
+                        copyrighted books; "research" uses everything.
     neutral_per_source: add that many neutral prose openings per Wikipedia (see neutral_prose).
     balance:            repeat Finnish training items until they roughly match English.
     limit:              keep an evenly spread subset of each split, for quick test runs.
@@ -219,15 +242,16 @@ def build_datasets(lex: ColourLexicon, limit: int | None = None, neutral_per_sou
     add(load_xed())
     add(load_goemotions("train"), train)
     add(load_goemotions("validation"), val)
-    add(load_dair("train"), train)
-    add(load_dair("validation"), val)
+    if licence == "research":
+        add(load_dair("train"), train)
+        add(load_dair("validation"), val)
     if neutral_per_source:
-        add(neutral_prose(neutral_per_source))
+        add(neutral_prose(neutral_per_source, public_domain_only=licence == "commercial"))
     if limit:
         train = train[::max(1, len(train) // limit)][:limit]
         val = val[::max(1, len(val) // max(1, limit // 5))][:max(1, limit // 5)]
     for item in train + val:  # after the limit: colour targets only for what is kept
-        item["col"] = lex.target(item["text"])
+        item["col"] = lex.target(item["text"]) if lex else emotion_colour_target(item["y"])
     if balance:
         fi = [it for it in train if it["lang"] == "fi"]
         en = len(train) - len(fi)

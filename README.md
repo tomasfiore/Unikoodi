@@ -133,8 +133,10 @@ versions of a file) and [`scripts/download_world_books.py`](scripts/download_wor
 A ~2 M-parameter character transformer whose position signal is each character's Unit
 path. It reads one 125-character branch at a time and gives **every node** of a Unit
 probabilities for Plutchik's eight emotions (+ neutral), a colour `#RRGGBBAA` whose alpha is
-the emotional intensity, and the weight of each of the eleven NRC colours. Colour is
-inferred from the predicted emotions.
+the emotional intensity, and the weight of each of eleven colours. Colour is inferred from
+the predicted emotions (by default through a fixed Plutchik-based mapping: anger red,
+anticipation orange, disgust purple, fear black, joy yellow, sadness blue, surprise white,
+trust green, neutral grey).
 
 ```bash
 unikoodi emotion train                 # language pretraining -> supervised -> REINFORCE (~3.5 h on CPU)
@@ -165,23 +167,36 @@ Traverse any Unit node by node; step through the model's layers; see which chara
 attends to and what it guesses for hidden groups; follow training live; and view a
 depth-6 Unit — text or a picture — as a 25 × 25 × 25 cube.
 
-## Data
+## Data and licences
 
-`unikoodi` ships code only. The scripts download data under its own terms:
+`unikoodi` is MIT-licensed and ships code only. Its scripts download data under the data's
+own terms, and the emotion model is only as usable as the data it was trained on, so
+training is **commercially safe by default**:
 
-| data | licence |
-|---|---|
-| Project Gutenberg books | public domain in the US; check your country |
-| Wikipedia dumps | CC BY-SA 4.0 |
-| XED | CC BY 4.0 |
-| GoEmotions | Apache 2.0 |
-| dair-ai/emotion | see its dataset card |
-| NRC Emotion / Colour lexicons | **free for research and non-commercial use only** |
-| TinyStories | CDLA-Sharing 1.0 |
-| FineWeb-Edu | ODC-By 1.0 |
-| OpenWebText | CC0 (contents from many sources) |
+| data | licence | commercial use | used by |
+|---|---|---|---|
+| GoEmotions | Apache 2.0 | ✅ keep the notice | default training |
+| XED (en, fi) | CC BY 4.0 | ✅ attribution | default training |
+| Project Gutenberg books | public domain (US) | ✅ if every author **and translator** died > 70 years ago | default training (only those) |
+| Wikipedia | CC BY-SA 4.0 | ✅ redistributed text keeps CC BY-SA | default training (neutral prose) |
+| FineWeb-Edu | ODC-By 1.0 | ✅ attribution | corpus tools |
+| TinyStories | CDLA-Sharing 1.0 | ✅ shared data keeps the licence | corpus tools |
+| OpenWebText | CC0 label, copyrighted pages | ⚠️ unclear | corpus tools (not training) |
+| dair-ai/emotion | "educational and research purposes only" | ❌ | `--licence research` only |
+| NRC Colour / Emotion lexicons | non-commercial research | ❌ (commercial licence from NRC) | `--licence research` only |
 
-Models trained with the NRC lexicons inherit their non-commercial restriction.
+- `unikoodi emotion train` (licence mode `commercial`) uses only the ✅ sources; colours come
+  from the emotions through a fixed Plutchik-based mapping instead of the NRC lexicon.
+  `--licence research` adds dair-ai/emotion and the NRC lexicons — those weights are for
+  non-commercial research only.
+- Every checkpoint records its licence mode, sources and `commercial_use` (read them with
+  `unikoodi.emotion.model.load(path)[3]`); the viewer shows whether commercial use is allowed.
+- Books carry a `copyright` field in their `.unit` header — `public domain`, `us only` or
+  `copyrighted` (files marked "COPYRIGHTED Project Gutenberg eBook") — from every listed
+  person's death year (`unikoodi.licences.book_copyright`). `scripts/download_world_books.py`
+  fetches only `public domain` books unless given `--copyright any`.
+- Attributions to keep are in [NOTICE](NOTICE); the machine-readable registry is
+  `unikoodi.licences.SOURCES`. This is a record of the sources' stated terms, not legal advice.
 
 ## Layout
 

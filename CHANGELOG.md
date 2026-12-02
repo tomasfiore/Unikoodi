@@ -25,3 +25,11 @@ First public version.
 - `unikoodi viewer`: local web viewer with tree traversal, layer-by-layer "thinking",
   live training charts and a 25 × 25 × 25 cube for text and pictures.
 - `unikoodi` command line.
+- Commercially safe by default: `unikoodi.licences` records every data source's licence;
+  emotion training uses only commercially usable data (GoEmotions, XED, public-domain books,
+  Wikipedia) with Plutchik-based emotion colours, and `--licence research` opts into the
+  non-commercial dair-ai/emotion and NRC lexicons. Checkpoints record their sources and
+  whether commercial use is allowed; the viewer shows it.
+- Book copyright status (`public domain` / `us only` / `copyrighted`) from every author's and
+  translator's death year and Gutenberg's COPYRIGHTED marker; the world-books downloader
+  fetches only life+70 public-domain books by default. NOTICE file with attributions.
