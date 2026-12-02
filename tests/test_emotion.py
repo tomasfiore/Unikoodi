@@ -1,0 +1,130 @@
+"""Model and analysis checks with a small random model (no datasets or training needed)."""
+import tempfile
+import unittest
+from pathlib import Path
+
+try:
+    import torch
+except ImportError:  # the [emotion] extra is not installed
+    raise unittest.SkipTest("needs the [emotion] extra") from None
+
+from unikoodi.emotion.analyse import UnitColourer
+from unikoodi.emotion.config import COLOURS, LABELS, WINDOW
+from unikoodi.emotion.model import CharVocab, EmotionColourModel, load, save, unit_windows
+from unikoodi.unit import Unit
+
+TEXTS = ["", "hi", "I love you so much, but the war took everything.", "x" * 125, "y" * 126,
+         "Sota vei kaiken. " * 20]
+
+
+def tiny_colourer(tmp: Path) -> UnitColourer:
+    torch.manual_seed(0)
+    vocab = CharVocab(sorted(set("".join(TEXTS) + "abcdefghijklmnopqrstuvwxyz ,.")))
+    model = EmotionColourModel(len(vocab), d=32, layers=2, heads=2)
+    path = tmp / "tiny.pt"
+    save(model, vocab, path, extra={"stage": "test"}, quiet=True)
+    return UnitColourer(path)
+
+
+class ModelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.colourer = tiny_colourer(Path(cls.tmp.name))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_checkpoint_round_trip_is_weights_only(self):
+        model, vocab, thr, extra = load(Path(self.tmp.name) / "tiny.pt")
+        self.assertEqual(extra["stage"], "test")
+        self.assertEqual(len(thr), len(LABELS))
+        for a, b in zip(model.state_dict().values(), self.colourer.model.state_dict().values()):
+            self.assertTrue(torch.equal(a, b))
+
+    def test_unit_windows_cover_text(self):
+        for text in TEXTS:
+            u = Unit(text)
+            windows = unit_windows(u)
+            self.assertEqual("".join(t for _, _, t in windows), text)
+            for prefix, start, _ in windows:
+                self.assertEqual(len(prefix), max(0, u.depth() - 3))
+                if prefix:
+                    self.assertEqual(u.span(prefix), (start, WINDOW))
+
+    def test_tree_mirrors_unit(self):
+        for text in TEXTS:
+            u = Unit(text)
+            tree = self.colourer.analyse(u)
+            self.assertEqual(tree["chars"], len(text))
+            shape = self.colourer.colour_tree(u)
+
+            def same_shape(a, b):
+                if isinstance(b, str):
+                    self.assertRegex(a, r"^#[0-9A-F]{8}$")
+                    return
+                self.assertEqual(len(a), len(b))
+                for x, y in zip(a, b):
+                    same_shape(x, y)
+
+            same_shape(shape, u.to_nested())
+
+            def check(node, u=u, text=text):
+                start, size = u.span(tuple(node["path"]))
+                self.assertEqual(node["text"], text[start:start + size])
+                self.assertEqual(set(node["emotions"]), set(LABELS))
+                self.assertLessEqual(len(node["palette"]), len(COLOURS))
+                for k in node.get("children", []):
+                    check(k, u, text)
+
+            check(tree)
+
+    def test_layers_match_single_layer_analysis(self):
+        u = Unit(TEXTS[2])
+        trees = self.colourer.analyse_layers(u, focus=False, guesses=False)
+        self.assertEqual(len(trees), self.colourer.layers + 1)
+        for k, tree in enumerate(trees):
+            self.assertEqual(tree, self.colourer.analyse(u, layer=k))
+
+    def test_root_matches_forward(self):
+        for text in TEXTS[1:4]:
+            u = Unit(text)
+            tree = self.colourer.analyse(u)
+            ids = torch.tensor([self.colourer.vocab.encode_window(text)])
+            with torch.no_grad():
+                emo, _ = self.colourer.model(ids)
+            for k, label in enumerate(LABELS):
+                self.assertAlmostEqual(tree["emotions"][label], emo[0, k].sigmoid().item(), places=3)
+
+    def test_focus_and_guesses(self):
+        u = Unit(TEXTS[2])
+        tree = self.colourer.analyse(u, focus=True, guesses=True)
+        chars = []
+
+        def walk(n):
+            if "characters" in n:
+                chars.extend(n["characters"])
+            else:
+                for k in n["children"]:
+                    walk(k)
+
+        walk(tree)
+        real = [c for c in chars if not c["pad"]]
+        self.assertEqual("".join(c["char"] for c in real), TEXTS[2])
+        self.assertTrue(all(0 <= c["focus"] <= 1 for c in real))
+        self.assertAlmostEqual(max(c["focus"] for c in real), 1.0, places=3)
+        self.assertTrue(all("guess" in c for c in real))
+
+    def test_long_unit_aggregates_children(self):
+        u = Unit("joy " * 100)  # 400 chars: depth 4, four windows hold text
+        tree = self.colourer.analyse(u)
+        kids = tree["children"]
+        self.assertEqual([k["chars"] for k in kids], [125, 125, 125, 25, 0])
+        weighted = sum(k["emotions"]["joy"] * k["chars"] for k in kids) / 400
+        self.assertAlmostEqual(tree["emotions"]["joy"], weighted, places=3)
+        self.assertEqual(kids[4]["intensity"], 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,199 @@
+# unikoodi
+
+**Unicode is a featherweight language for AI models.**
+
+`unikoodi` holds text — and pictures, books, whole encyclopaedias — as **Units**: trees in
+which every node has exactly five children. A text of length *n* is padded to 5^d
+characters; every character has a *path* of *d* digits 0–4, and nearby characters share
+branches. Units come with a streaming file format, corpus tools that turn Wikipedia,
+Project Gutenberg and web text into Units, a small emotion → colour model that reads
+Units node by node, and a local viewer that shows any Unit as a 25 × 25 × 25 cube.
+
+```python
+>>> from unikoodi import Unit
+>>> u = Unit("hello world, this is unit")
+>>> u.depth(), u.capacity()
+(2, 25)
+>>> u.path_of(7), u.get((1, 2)), u.get((0,))
+((1, 2), 'o', ['h', 'e', 'l', 'l', 'o'])
+>>> print(u.pretty())
+  0: 'hello'
+  1: ' worl'
+  2: 'd, th'
+  3: 'is is'
+  4: ' unit'
+```
+
+## Install
+
+```bash
+pip install unikoodi                 # the Unit core: pure Python, no dependencies
+pip install "unikoodi[image]"        # pictures <-> Units           (Pillow)
+pip install "unikoodi[corpus]"       # Wikipedia / parquet corpora  (mwparserfromhell, pyarrow)
+pip install "unikoodi[emotion]"      # the emotion -> colour model  (PyTorch)
+pip install "unikoodi[all]"          # everything, including the viewer
+```
+
+For the CPU-only PyTorch build: `pip install torch --index-url https://download.pytorch.org/whl/cpu` first.
+Python 3.10+.
+
+## Units
+
+```python
+from unikoodi import Unit
+
+u = Unit("The war took everything I loved.")
+u.depth()                      # 3  -> 125 cells
+u.to_nested()                  # 5 lists of 5 lists of 5 characters
+u.span((1,))                   # (25, 25): the second branch covers characters 25..49
+u.subunit((0,))                # Unit('The war took everything I')
+u.with_subunit((1,), Unit("Z"))
+u.split(); Unit.merge(u.split(), depth=u.depth()) == u
+
+u.map(str.upper); u.zip_with(other, lambda a, b: a if a == b else "?")
+u.reduce(lambda chars: sum(c != " " for c in chars), sum)    # bottom-up over the tree
+u.diff(other); u.patch(u.diff(other)) == other
+u.level_similarity(other)      # share of identical nodes at each level
+u.find("war")                  # paths where "war" starts
+u.digest()                     # stable SHA-256
+```
+
+### `.unit` files
+
+```python
+u.save("text.unit")                         # 4096-byte JSON header + UTF-8 text
+Unit.load("text.unit")                      # checks length and checksum
+Unit.peek("text.unit")                      # header only: length, depth, pad, sha256, extra
+Unit.annotate("text.unit", colour="#E01E1E80")   # rewrite header metadata in place
+
+from unikoodi import UnitWriter
+with UnitWriter("big.unit", extra={"source": "my corpus"}) as w:
+    for piece in pieces:
+        w.write(piece)                      # stream text of any size
+```
+
+The format is specified in [docs/unit-format.md](docs/unit-format.md).
+
+### Pictures
+
+```python
+u = Unit.from_image("photo.jpg")                     # 125 x 125 px, 64 colours -> depth-6 Unit
+u = Unit.from_image("photo.png", side=625, mode="rgb4096")
+u.to_image(scale=4).save("back.png")
+```
+
+Row and column digits are interleaved in each path, so every two levels split the picture
+into a 5 × 5 grid. A 125 × 125 picture is 15 625 characters (15.6 KB in `rgb64`, plain ASCII).
+
+## Corpora
+
+```bash
+unikoodi corpus wiki simplewiki            # a Wikipedia dump -> one Unit + article index
+unikoodi corpus books                      # Project Gutenberg books -> one Unit each
+unikoodi corpus books --world              # the multilingual set (55 languages)
+unikoodi corpus dataset tinystories        # tinystories | fineweb-edu | openwebtext -> sharded Units
+unikoodi corpus article unit_library/wikipedia/simplewiki.unit "Finland"
+unikoodi corpus stats   unit_library/wikipedia/fiwiki.unit
+unikoodi info unit_library/books/kalevala_fi.unit
+```
+
+```python
+from unikoodi.corpus import iter_articles
+for entry, text in iter_articles("unit_library/wikipedia/simplewiki.unit"):
+    entry["title"], entry["path"]          # streamed: memory stays small for any size
+```
+
+Wikipedia markup (templates, references, tables, files, categories, reference sections in
+English and Finnish) is removed; Gutenberg books keep their paragraphs and verse lines;
+text is NFC-normalised. Large collections are written in shards of 5¹² characters, and
+digestion stops cleanly before the disk fills.
+
+Raw data goes in `library/`, digested Units in `unit_library/`, models in `models/` — all
+relative to the working directory, or set `UNIKOODI_HOME`, `UNIKOODI_DATA`,
+`UNIKOODI_UNITS`, `UNIKOODI_MODEL_DIR`. Download scripts:
+[`scripts/download_library.sh`](scripts/download_library.sh) (resumable, never splices two
+versions of a file) and [`scripts/download_world_books.py`](scripts/download_world_books.py).
+
+## The emotion → colour model
+
+A ~2 M-parameter character transformer whose position signal is each character's Unit
+path. It reads one 125-character branch at a time and gives **every node** of a Unit
+probabilities for Plutchik's eight emotions (+ neutral), a colour `#RRGGBBAA` whose alpha is
+the emotional intensity, and the weight of each of the eleven NRC colours. Colour is
+inferred from the predicted emotions.
+
+```bash
+unikoodi emotion train                 # language pretraining -> supervised -> REINFORCE (~3.5 h on CPU)
+unikoodi emotion train --resume        # continue after a crash or reboot, bit-for-bit
+unikoodi emotion analyse "The war took everything I loved." --html out.html
+unikoodi corpus colour unit_library/books   # write each book's emotion colour into its header
+```
+
+```python
+from unikoodi import Unit
+from unikoodi.emotion import UnitColourer
+c = UnitColourer("models/emotion_color.pt")
+tree = c.analyse(Unit("…"))            # nested like the Unit: emotions, colour, palette per node
+c.colour_tree(Unit("…"))               # same shape as unit.to_nested(), #RRGGBBAA per character
+c.analyse_layers(Unit("…"))            # the reading after each transformer layer
+```
+
+It is trained on English and Finnish only; colours for other languages are marked
+unreliable. Expect modest accuracy (XED's own BERT baseline reaches macro-F1 ≈ 0.53).
+
+## Viewer
+
+```bash
+unikoodi viewer        # http://127.0.0.1:8765
+```
+
+Traverse any Unit node by node; step through the model's layers; see which characters it
+attends to and what it guesses for hidden groups; follow training live; and view a
+depth-6 Unit — text or a picture — as a 25 × 25 × 25 cube.
+
+## Data
+
+`unikoodi` ships code only. The scripts download data under its own terms:
+
+| data | licence |
+|---|---|
+| Project Gutenberg books | public domain in the US; check your country |
+| Wikipedia dumps | CC BY-SA 4.0 |
+| XED | CC BY 4.0 |
+| GoEmotions | Apache 2.0 |
+| dair-ai/emotion | see its dataset card |
+| NRC Emotion / Colour lexicons | **free for research and non-commercial use only** |
+| TinyStories | CDLA-Sharing 1.0 |
+| FineWeb-Edu | ODC-By 1.0 |
+| OpenWebText | CC0 (contents from many sources) |
+
+Models trained with the NRC lexicons inherit their non-commercial restriction.
+
+## Layout
+
+```
+src/unikoodi/
+  unit.py        Unit, UnitWriter, .unit files            (no dependencies)
+  image.py       pictures <-> Units                       [image]
+  paths.py       data / unit / model folders
+  corpus/        text cleaning, sources, writers, streaming, analysis   [corpus]
+  emotion/       config, data, model, train, analyse                    [emotion]
+  viewer/        server + static page                                   [viewer]
+  cli.py         the `unikoodi` command
+scripts/         dataset downloads
+tests/           unit tests (optional parts skip when their extra is missing)
+docs/            file format
+```
+
+## Development
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -e ".[dev]"
+python -m unittest discover -s tests -t .
+ruff check src tests scripts
+python -m build                # sdist + wheel in dist/
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Released under the [MIT licence](LICENSE).

@@ -1,0 +1,859 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unit viewer</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e2e0db;
+    --accent: #3b5bdb; --ok: #2f9e44; --warn: #e67700; --bad: #c92a2a;
+    --check: conic-gradient(#e9e9e9 25%, #fff 0 50%, #e9e9e9 0 75%, #fff 0) 0 0 / 14px 14px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 1rem; padding: .7rem 1.2rem; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 1.05rem; margin: 0; letter-spacing: .02em; }
+  header .grow { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: .4rem; padding: .15rem .6rem; border-radius: 99px; background: #eee; font-size: 12px; color: var(--muted); }
+  .dot { width: .55rem; height: .55rem; border-radius: 50%; background: #aaa; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 0 3px #2f9e4433; }
+  .dot.done { background: var(--accent); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 1rem; padding: 1rem 1.2rem 2rem; max-width: 1500px; margin: 0 auto; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1rem; }
+  section + section { margin-top: 1rem; }
+  h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 .6rem; font-weight: 600; }
+  textarea { width: 100%; min-height: 4.5rem; resize: vertical; font: 15px/1.5 ui-monospace, "SF Mono", Menlo, monospace; padding: .6rem; border: 1px solid var(--line); border-radius: 8px; }
+  .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-top: .6rem; }
+  select, button { font: inherit; padding: .35rem .7rem; border-radius: 7px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  label.chk { display: inline-flex; align-items: center; gap: .3rem; color: var(--muted); cursor: pointer; }
+  .err { color: var(--bad); }
+  .muted { color: var(--muted); }
+  .crumbs { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; font-family: ui-monospace, monospace; }
+  .crumbs button { padding: .1rem .5rem; }
+  .crumbs .sep { color: var(--muted); }
+  .tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .6rem; margin-top: .8rem; }
+  .tile { position: relative; border-radius: 10px; border: 1px solid var(--line); background: var(--check); min-height: 150px; cursor: pointer; overflow: hidden; text-align: left; padding: 0; transition: transform .08s; }
+  .tile:hover { transform: translateY(-2px); }
+  .tile:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .tile.empty { cursor: default; opacity: .55; }
+  .tile .fill { position: absolute; inset: 0; transition: background .25s; }
+  .tile .body { position: relative; padding: .55rem .65rem; display: flex; flex-direction: column; height: 100%; gap: .3rem; }
+  .tile .idx { font: 600 12px ui-monospace, monospace; opacity: .75; }
+  .tile .txt { font: 14px/1.35 ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; flex: 1; }
+  .tile .meta { font-size: 12px; }
+  .tile.char .txt { font-size: 52px; line-height: 1.1; text-align: center; flex: 0; padding-top: .4rem; }
+  .tile .focusbar { height: 6px; border-radius: 3px; background: #0003; overflow: hidden; }
+  .tile .focusbar i { display: block; height: 100%; background: var(--accent); }
+  .tile .guess { font: 13px ui-monospace, monospace; }
+  .map { margin-top: 1rem; font: 15px/1.9 ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; padding: .6rem; border-radius: 8px; background: var(--check); border: 1px solid var(--line); max-height: 260px; overflow: auto; }
+  .map span { cursor: pointer; border-radius: 2px; }
+  .map span.cur { outline: 2px solid var(--ink); }
+  .map span.out { opacity: .35; }
+  .layerbar { display: flex; gap: .7rem; align-items: center; margin-top: .9rem; flex-wrap: wrap; }
+  .layerbar input[type=range] { flex: 1; min-width: 160px; }
+  .layername { font-weight: 600; min-width: 7.5rem; }
+  .swatch { width: 100%; height: 74px; border-radius: 10px; background: var(--check); border: 1px solid var(--line); position: relative; overflow: hidden; }
+  .swatch div { position: absolute; inset: 0; transition: background .25s; }
+  .hex { font: 600 15px ui-monospace, monospace; }
+  .bars { display: grid; grid-template-columns: 6.3rem 1fr 2.8rem; gap: .25rem .5rem; align-items: center; font-size: 13px; }
+  .bar { height: 10px; background: #eee; border-radius: 5px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: #555; transition: width .25s; }
+  .bar i.det { background: var(--accent); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .chip { display: inline-block; width: .9rem; height: .9rem; border-radius: 3px; border: 1px solid #0002; vertical-align: -2px; margin-right: .3rem; }
+  .stages { display: grid; grid-template-columns: 5.5rem 1fr 6rem; gap: .35rem .6rem; align-items: center; font-size: 13px; }
+  .prog { height: 8px; background: #eee; border-radius: 4px; overflow: hidden; }
+  .prog i { display: block; height: 100%; background: var(--accent); }
+  svg.chart { width: 100%; height: 150px; display: block; }
+  svg.chart text { font: 10px system-ui; fill: var(--muted); }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  td, th { padding: .2rem .35rem; text-align: right; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th:first-child, td:first-child { text-align: left; }
+  kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 .3rem; background: #fafafa; }
+  .cubewrap { position: relative; border-radius: 10px; overflow: hidden; background: radial-gradient(circle at 50% 40%, #ffffff, #ecebe6); border: 1px solid var(--line); }
+  #cube { display: block; width: 100%; height: 600px; cursor: grab; touch-action: none; }
+  #cube.dragging { cursor: grabbing; }
+  .filebtn { font: inherit; padding: .35rem .7rem; border-radius: 7px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  .filebtn:focus-within { outline: 2px solid var(--accent); }
+  .cubewrap.drop { outline: 3px dashed var(--accent); outline-offset: -6px; }
+  .cubetip { position: absolute; pointer-events: none; background: #1d1d1fe6; color: #fff; font: 12px/1.4 ui-monospace, monospace; padding: .35rem .5rem; border-radius: 6px; white-space: pre; transform: translate(12px, 12px); }
+  .legend { display: flex; gap: .8rem; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } .tiles { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Unit viewer</h1>
+  <span class="pill" id="trainPill"><span class="dot" id="trainDot"></span><span id="trainText">checking training…</span></span>
+  <span class="grow"></span>
+  <span class="muted" style="font-size:12px"><kbd>0</kbd>–<kbd>4</kbd> enter child · <kbd>Backspace</kbd> up · <kbd>←</kbd><kbd>→</kbd> siblings · <kbd>[</kbd><kbd>]</kbd> layers</span>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>Text → Unit</h2>
+      <textarea id="text" spellcheck="false">I love you so much, but the war took everything and the pain never ends.</textarea>
+      <div class="row">
+        <select id="ckpt" aria-label="Model checkpoint"></select>
+        <button class="primary" id="go">Analyse</button>
+        <button id="sample" title="Load a random 15 625-character stretch of Wikipedia: fills the whole cube">random Wikipedia</button>
+        <label class="chk"><input type="checkbox" id="follow" checked> follow live training</label>
+        <span class="muted" id="unitInfo"></span>
+        <span class="err" id="err"></span>
+      </div>
+    </section>
+
+    <section>
+      <h2>Traverse</h2>
+      <div class="crumbs" id="crumbs"></div>
+      <div class="tiles" id="tiles"><div class="muted" style="grid-column:1/-1">Analyse a text to see its Unit.</div></div>
+      <div class="layerbar">
+        <span class="muted">Thinking</span>
+        <button id="play" title="Step through the layers">▶</button>
+        <input type="range" id="layer" min="0" max="0" value="0" aria-label="Layer">
+        <span class="layername" id="layerName">–</span>
+        <label class="chk"><input type="checkbox" id="showFocus" checked> focus</label>
+        <label class="chk"><input type="checkbox" id="showGuess" checked> guesses</label>
+      </div>
+      <div class="legend" style="margin-top:.4rem">
+        <span>Tile colour = node's dominant colour, opacity = emotional intensity.</span>
+        <span>Focus = how much the model's pooling attends to a character.</span>
+        <span>Guess = what the model predicts when that 5-character group is hidden.</span>
+      </div>
+      <div class="map" id="map" aria-label="Whole text coloured by leaf lists"></div>
+    </section>
+
+    <section>
+      <h2>Cube · 25 × 25 × 25 cells = one depth-6 Unit</h2>
+      <div class="cubewrap">
+        <canvas id="cube" aria-label="The Unit as a 25 by 25 by 25 cube of cells"></canvas>
+        <div class="cubetip" id="cubeTip" hidden></div>
+      </div>
+      <div class="layerbar">
+        <button id="spin" title="Rotate continuously">⟳ spin</button>
+        <span class="muted">explode</span>
+        <input type="range" id="explode" min="0" max="1" step="0.01" value="0.25" aria-label="Separate the 5×5×5 blocks">
+        <label class="chk"><input type="checkbox" id="showEmpty" checked> empty cells</label>
+        <button id="cubeReset">reset view</button>
+        <button id="cubeFront">front view</button>
+        <span class="muted" id="cubeInfo"></span>
+      </div>
+      <div class="layerbar" style="margin-top:.5rem">
+        <label class="filebtn" title="Turn a picture into a 125 × 125 (depth-6) Unit — or drop one on the cube">
+          <input type="file" id="picFile" accept="image/*" hidden>picture…</label>
+        <select id="picMode" aria-label="Picture colours">
+          <option value="rgb64">64 colours (ASCII)</option>
+          <option value="rgb4096">4096 colours</option>
+          <option value="gray256">256 greys</option>
+        </select>
+        <select id="cubeColour" aria-label="Cube colours">
+          <option value="emotion">colour: emotions</option>
+          <option value="picture">colour: picture pixels</option>
+        </select>
+        <select id="cubeLayout" aria-label="Cube layout">
+          <option value="tree">layout: tree</option>
+          <option value="picture">layout: picture</option>
+        </select>
+        <span class="muted">pixel opacity</span>
+        <input type="range" id="picAlpha" min="0.05" max="1" step="0.01" value="0.2" aria-label="Picture pixel opacity">
+      </div>
+      <div class="legend" style="margin-top:.4rem">
+        <span><b>Tree layout</b>: path digits a.b.c.d.e.f → x = 5a+d, y = 5b+e, z = 5c+f. The first three digits pick a 5×5×5 block — one 125-character branch, what the model reads at once.</span>
+        <span><b>Picture layout</b>: a picture's path is y₁.x₁.y₂.x₂.y₃.x₃ → x = 5x₁+x₂, y = 5y₁+y₂, z = 5y₃+x₃. The front shows the picture at 25 × 25; each column into the cube holds one 5 × 5 pixel tile.</span>
+        <span>Drag to rotate · scroll to zoom · click a cell to open its leaf. The current node stays bright.</span>
+      </div>
+    </section>
+
+    <section>
+      <h2>Training</h2>
+      <div class="stages" id="stages"></div>
+      <div class="row" style="align-items:flex-start;margin-top:.8rem">
+        <div style="flex:1;min-width:260px"><div class="muted" style="font-size:12px">loss</div><svg class="chart" id="lossChart"></svg></div>
+        <div style="flex:1;min-width:260px"><div class="muted" style="font-size:12px">validation macro-F1 (8 emotions)</div><svg class="chart" id="f1Chart"></svg></div>
+      </div>
+      <div style="margin-top:.6rem;overflow:auto"><table id="valTable"></table></div>
+    </section>
+  </div>
+
+  <aside>
+    <section>
+      <h2>Node</h2>
+      <div class="crumbs" id="nodePath" style="margin-bottom:.5rem"></div>
+      <div class="swatch"><div id="swatch"></div></div>
+      <div class="row" style="justify-content:space-between;margin-top:.5rem">
+        <span class="hex" id="hex">–</span><span class="muted" id="cname"></span>
+      </div>
+      <div class="row muted" style="margin-top:.2rem;font-size:13px">
+        <span>intensity <b id="intensity">–</b></span>
+        <span>blend <span class="chip" id="blendChip"></span><span id="blend" class="hex" style="font-size:12px"></span></span>
+      </div>
+      <div class="muted" style="margin-top:.4rem;font-size:13px">detected: <b id="detected">–</b></div>
+      <div id="nodeText" style="margin-top:.5rem;font:13px/1.4 ui-monospace,monospace;white-space:pre-wrap;word-break:break-all;max-height:120px;overflow:auto"></div>
+    </section>
+    <section>
+      <h2>Emotions</h2>
+      <div class="bars" id="emoBars"></div>
+    </section>
+    <section>
+      <h2>Colour weights</h2>
+      <div class="bars" id="colBars"></div>
+    </section>
+    <section>
+      <h2>Model</h2>
+      <div id="modelInfo" class="muted" style="font-size:13px">–</div>
+    </section>
+  </aside>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const h = (tag, props = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'style') Object.assign(el.style, v);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null) el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) el.append(kid);
+  return el;
+};
+
+const state = { result: null, text: '', guessed: new Set(), picture: null, path: [], layer: 0, ckpts: [], liveMtime: null, playing: null };
+
+// ---------- colour helpers ----------
+function rgba(hex) {
+  const n = hex.replace('#', '');
+  return [0, 2, 4, 6].map(i => i < n.length ? parseInt(n.slice(i, i + 2), 16) : 255);
+}
+function inkFor(hex) {           // readable text colour over the colour composited on white
+  const [r, g, b, a] = rgba(hex); const t = a / 255;
+  const mix = [r, g, b].map(c => c * t + 255 * (1 - t));
+  const lum = 0.2126 * mix[0] + 0.7152 * mix[1] + 0.0722 * mix[2];
+  return lum < 140 ? '#fff' : '#111';
+}
+
+// ---------- tree access ----------
+const finalTree = () => state.result.layers[state.result.layers.length - 1];
+const layerTree = () => state.result.layers[state.layer];
+function nodeAt(tree, path) {
+  let n = tree;
+  for (const p of path) { if (!n.children) return null; n = n.children[p]; }
+  return n;
+}
+function layerName(k) {
+  const L = state.result.layers.length - 1;
+  if (k === 0) return 'embeddings';
+  if (k === L) return `layer ${k} (final)`;
+  return `layer ${k}`;
+}
+
+// ---------- rendering ----------
+function render() {
+  if (!state.result) return;
+  const fin = nodeAt(finalTree(), state.path);
+  const lay = nodeAt(layerTree(), state.path);
+  renderCrumbs();
+  renderTiles(fin);
+  renderDetails(fin, lay);
+  renderMap();
+  renderCube();
+  $('layerName').textContent = layerName(state.layer);
+  history.replaceState(null, '', location.pathname + location.search + (state.path.length ? `#${state.path.join('.')}` : ''));
+}
+
+function pathFromHash() {
+  const m = location.hash.match(/^#([0-4](?:\.[0-4])*)$/);
+  return m ? m[1].split('.').map(Number) : [];
+}
+
+function renderCrumbs() {
+  const mk = (label, depth) => h('button', { onclick: () => { state.path = state.path.slice(0, depth); render(); } }, label);
+  const items = [mk('root', 0)];
+  state.path.forEach((p, i) => items.push(h('span', { class: 'sep' }, '›'), mk(String(p), i + 1)));
+  $('crumbs').replaceChildren(...items);
+  $('nodePath').replaceChildren(h('span', {}, state.path.length ? state.path.join('.') : 'root'),
+    h('span', { class: 'muted', style: { marginLeft: '.6rem' } }, `level ${state.result.depth - state.path.length} of ${state.result.depth}`));
+}
+
+function tileFor(finKid, layKid, index, isChar) {
+  const empty = isChar ? finKid.pad : !finKid.chars;
+  const colour = layKid.colour;
+  const top = Object.entries(layKid.emotions || {}).filter(([e]) => e !== 'neutral').sort((a, b) => b[1] - a[1])[0];
+  const ink = inkFor(colour);
+  const body = h('div', { class: 'body', style: { color: ink } },
+    h('div', { class: 'idx' }, `${index}${isChar ? '' : ` · ${finKid.chars} chars`}`),
+    h('div', { class: 'txt' }, isChar ? (finKid.pad ? '·' : finKid.char === ' ' ? '␣' : finKid.char)
+                                   : !finKid.text ? '(padding)'
+                                   : finKid.text.length > 150 ? finKid.text.slice(0, 150) + '…' : finKid.text),
+  );
+  if (isChar) {
+    if ($('showFocus').checked && finKid.focus !== undefined) {
+      body.append(h('div', { class: 'meta' }, `focus ${finKid.focus.toFixed(2)}`),
+        h('div', { class: 'focusbar' }, h('i', { style: { width: `${Math.round(finKid.focus * 100)}%` } })));
+    }
+    if ($('showGuess').checked && finKid.guess !== undefined) {
+      const g = finKid.guess === ' ' ? '␣' : finKid.guess;
+      const hit = finKid.guess === finKid.char;
+      body.append(h('div', { class: 'guess' }, `guess ${g} ${(finKid.guess_p * 100).toFixed(0)}% ${hit ? '✓' : ''}`));
+    }
+  } else if (!empty && top) {
+    body.append(h('div', { class: 'meta' }, `${layKid.colour_name} · ${top[0]} ${top[1].toFixed(2)}`),
+                h('div', { class: 'meta', style: { opacity: .8 } }, colour));
+  }
+  const tile = h('button', {
+    class: `tile${isChar ? ' char' : ''}${empty ? ' empty' : ''}`,
+    title: isChar ? '' : `enter ${index}`,
+    onclick: () => { if (!isChar && !empty) { state.path = [...state.path, index]; render(); } },
+  }, h('div', { class: 'fill', style: { background: empty ? 'transparent' : colour } }), body);
+  return tile;
+}
+
+function renderTiles(fin) {
+  const lay = nodeAt(layerTree(), state.path);
+  let tiles;
+  if (fin.children) {
+    tiles = fin.children.map((k, i) => tileFor(k, lay.children[i], i, false));
+  } else {
+    // A leaf list: its five characters, all sharing the leaf's colour at this layer.
+    tiles = fin.characters.map((c, i) => tileFor(c, { colour: lay.colour, emotions: lay.emotions }, i, true));
+    if (!state.result.guesses && $('showGuess').checked) ensureGuesses(state.path);
+  }
+  $('tiles').replaceChildren(...tiles);
+}
+
+// Long texts come without fill-in guesses; fetch them for one 125-character window when needed.
+async function ensureGuesses(leafPath) {
+  const result = state.result;
+  const start = Math.floor(leafPath.reduce((a, p) => a * 5 + p, 0) * 5 / 125) * 125;
+  if (state.guessed.has(start)) return;
+  state.guessed.add(start);
+  try {
+    const res = await fetch('/api/guesses', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: state.text, checkpoint: result.checkpoint, start }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (state.result !== result) return;   // a newer analysis replaced this one meanwhile
+    leaves(finalTree(), [], []).forEach(([leaf], k) => leaf.characters.forEach((c, j) => {
+      const g = data.guesses[k * 5 + j - start];
+      if (k * 5 + j >= start && g) { c.guess = g[0]; c.guess_p = g[1]; }
+    }));
+    render();
+  } catch (e) {
+    state.guessed.delete(start);
+    $('err').textContent = `guesses: ${e.message}`;
+  }
+}
+
+function bars(rows, highlight) {
+  return rows.flatMap(([label, value, chip]) => [
+    h('span', {}, chip ? h('span', { class: 'chip', style: { background: chip } }) : null, label),
+    h('div', { class: 'bar' }, h('i', { class: highlight && highlight(label) ? 'det' : '', style: { width: `${(value * 100).toFixed(1)}%`, background: chip || undefined } })),
+    h('span', { class: 'num' }, value.toFixed(2)),
+  ]);
+}
+
+function renderDetails(fin, lay) {
+  $('swatch').style.background = lay.colour;
+  $('hex').textContent = lay.colour;
+  $('cname').textContent = lay.colour_name;
+  $('intensity').textContent = lay.intensity.toFixed(2);
+  $('blend').textContent = lay.blend;
+  $('blendChip').style.background = lay.blend;
+  $('detected').textContent = lay.detected.length ? lay.detected.join(', ') : 'none';
+  $('nodeText').textContent = fin.text || '(padding only)';
+  const det = new Set(lay.detected);
+  $('emoBars').replaceChildren(...bars(state.result.labels.map(l => [l, lay.emotions[l]]), l => det.has(l)));
+  const weights = Object.fromEntries(lay.palette.map(p => [p.name, p.weight]));
+  const cols = Object.entries(state.result.colours).map(([name, hex]) => [name, weights[name] || 0, hex])
+    .sort((a, b) => b[1] - a[1]);
+  $('colBars').replaceChildren(...bars(cols));
+}
+
+function leaves(node, path, out) {
+  if (!node.children) out.push([node, path]);  // per-layer trees carry no "characters"
+  else node.children.forEach((k, i) => leaves(k, [...path, i], out));
+  return out;
+}
+
+function renderMap() {
+  const lays = leaves(layerTree(), [], []);
+  const fins = leaves(finalTree(), [], []);
+  const spans = [];
+  fins.forEach(([leaf, path], i) => {
+    if (!leaf.chars) return;
+    const inside = state.path.every((p, j) => path[j] === p);
+    const exact = inside && path.length === state.path.length;
+    const colour = lays[i][0].colour;
+    spans.push(h('span', {
+      class: exact ? 'cur' : inside ? '' : 'out',
+      style: { background: colour, color: inkFor(colour) },
+      title: `${path.join('.')} · ${colour} ${lays[i][0].colour_name}`,
+      onclick: () => { state.path = path; render(); },
+    }, leaf.text));
+  });
+  $('map').replaceChildren(...spans);
+}
+
+function renderModelInfo() {
+  const r = state.result;
+  const thr = r.thresholds.map((t, i) => `${r.labels[i]} ${t}`).join(', ');
+  $('modelInfo').replaceChildren(
+    h('div', {}, `checkpoint `, h('b', {}, r.checkpoint), r.stage ? ` · stage ${r.stage}` : '', r.step !== null && r.step !== undefined ? ` · step ${r.step}` : ''),
+    h('div', {}, `${r.layers.length - 1} transformer layers; reading 125-character windows (depth-3 branches).`),
+    r.stage === 'pretrain' ? h('div', { class: 'err' }, 'Emotion and colour heads are not trained yet at this stage — colours are noise. Guesses are meaningful.') : null,
+    h('div', { style: { marginTop: '.3rem' } }, `detection thresholds: ${thr}`),
+  );
+}
+
+// ---------- 3D cube: a depth-6 Unit as 25 x 25 x 25 cells ----------
+// Cell i has six base-5 path digits a.b.c.d.e.f; it sits at x = 5a+d, y = 5b+e, z = 5c+f.
+// So the first three digits choose a 5x5x5 block (one 125-character branch) and the
+// last three a cell inside it. A shallower Unit fills the first cells: depth 3 is one block.
+const CUBE_DEPTH = 6, CELLS = 5 ** CUBE_DEPTH;
+const cube = {
+  yaw: -0.65, pitch: 0.5, zoom: 1, spin: null, drag: null, hover: -1,
+  xyz: new Uint8Array(CELLS * 3), digits: [],
+  fill: new Array(CELLS).fill(null), chars: new Array(CELLS).fill(''), real: new Uint8Array(CELLS),
+  px: new Float32Array(CELLS), py: new Float32Array(CELLS), pz: new Float32Array(CELLS),
+  size: new Float32Array(CELLS), order: Array.from({ length: CELLS }, (_, i) => i), queued: false,
+};
+for (let i = 0; i < CELLS; i++) {
+  const d = []; let n = i;
+  for (let k = 0; k < CUBE_DEPTH; k++) { d.unshift(n % 5); n = Math.floor(n / 5); }
+  cube.digits.push(d);
+}
+
+// Where each cell sits. Both layouts place every one of the 15 625 cells exactly once;
+// they only give the six path digits different jobs.
+const LAYOUTS = {
+  // a.b.c pick the 5x5x5 block (one 125-character branch), d.e.f the cell inside it
+  tree: d => [5 * d[0] + d[3], 5 * d[1] + d[4], 5 * d[2] + d[5]],
+  // picture path y1.x1.y2.x2.y3.x3: the front face is the picture at 25 x 25,
+  // and depth holds the 5 x 5 pixels of each tile
+  picture: d => [5 * d[1] + d[3], 5 * d[0] + d[2], 5 * d[4] + d[5]],
+};
+function setLayout(name) {
+  cube.digits.forEach((d, i) => { const [x, y, z] = LAYOUTS[name](d); cube.xyz.set([x, y, z], i * 3); });
+  $('cubeLayout').value = name;
+}
+setLayout('tree');
+
+const showingPicture = () => $('cubeColour').value === 'picture';
+
+function cubeData() {
+  cube.real.fill(0); cube.fill.fill(null); cube.chars.fill('');
+  if (showingPicture()) {
+    const p = state.picture;
+    if (!p) { $('cubeInfo').textContent = 'No picture yet — choose “picture…” or drop one on the cube.'; return; }
+    // Translucent cells: seen front on, each column's 25 pixels blend into roughly their
+    // tile's average colour, so the front shows the picture at 25 x 25; rotated, the volume.
+    const alpha = +$('picAlpha').value;
+    p.colours.forEach((hex, i) => {
+      const [r, g, b] = rgba(hex);
+      cube.fill[i] = `rgba(${r},${g},${b},${alpha})`; cube.real[i] = 1; cube.chars[i] = p.text[i];
+    });
+    $('cubeInfo').textContent = `${p.name} · 125 × 125 pixels = 15,625 characters · ${p.mode}`;
+    return;
+  }
+  // Emotion colours per cell from the current layer, characters from the final tree.
+  if (!state.result) return;
+  const D = state.result.depth;
+  const fins = leaves(finalTree(), [], []), lays = leaves(layerTree(), [], []);
+  const sel = state.path.length ? (() => {
+    const size = 5 ** (D - state.path.length);
+    return [state.path.reduce((a, p) => a * 5 + p, 0) * size, size];
+  })() : null;
+  let used = 0;
+  fins.forEach(([leaf], k) => leaf.characters.forEach((c, j) => {
+    const i = k * 5 + j;
+    if (i >= CELLS || c.pad) return;
+    const [r, g, b, a] = rgba(lays[k][0].colour);
+    const inside = !sel || (i >= sel[0] && i < sel[0] + sel[1]);
+    const alpha = Math.max(0.16, a / 255) * (inside ? 1 : 0.12);
+    cube.fill[i] = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+    cube.chars[i] = c.char; cube.real[i] = 1; used++;
+  }));
+  $('cubeInfo').textContent = `${used.toLocaleString()} of ${CELLS.toLocaleString()} cells hold text · Unit depth ${D}`;
+}
+
+function cubeProject() {
+  const cv = $('cube'), W = cv.width, H = cv.height;
+  const gap = +$('explode').value * 4;          // extra space between blocks, in cells
+  const span = 25 + 4 * gap, half = (span - 1) / 2;
+  const cy = Math.cos(cube.yaw), sy = Math.sin(cube.yaw), cp = Math.cos(cube.pitch), sp = Math.sin(cube.pitch);
+  // A distant camera: mild perspective, so columns stay aligned when seen front on.
+  const scale = Math.min(W, H) / (span * 1.6) * cube.zoom, dist = span * 6;
+  for (let i = 0; i < CELLS; i++) {
+    const X = cube.xyz[i * 3], Y = cube.xyz[i * 3 + 1], Z = cube.xyz[i * 3 + 2];
+    const x = X + Math.floor(X / 5) * gap - half, y = Y + Math.floor(Y / 5) * gap - half, z = Z + Math.floor(Z / 5) * gap - half;
+    const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
+    const y1 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
+    const persp = dist / (dist + z2);
+    cube.px[i] = W / 2 + x1 * scale * persp;
+    cube.py[i] = H / 2 + y1 * scale * persp;
+    cube.pz[i] = z2;
+    cube.size[i] = scale * persp * 0.86;
+  }
+  cube.order.sort((a, b) => cube.pz[b] - cube.pz[a]);   // far to near
+  return { W, H, half, gap, scale, dist, cy, sy, cp, sp };
+}
+
+function cubeDraw() {
+  cube.queued = false;
+  const cv = $('cube'), ctx = cv.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(cv.clientWidth * dpr), hgt = Math.round(cv.clientHeight * dpr);
+  if (cv.width !== w || cv.height !== hgt) { cv.width = w; cv.height = hgt; }
+  const p = cubeProject();
+  ctx.clearRect(0, 0, p.W, p.H);
+
+  // Outline of the whole cube.
+  const ext = p.half + 0.5, corner = (sx, sy2, sz) => {
+    const x = sx * ext, y = sy2 * ext, z = sz * ext;
+    const x1 = x * p.cy + z * p.sy, z1 = -x * p.sy + z * p.cy, y1 = y * p.cp - z1 * p.sp, z2 = y * p.sp + z1 * p.cp;
+    const persp = p.dist / (p.dist + z2);
+    return [p.W / 2 + x1 * p.scale * persp, p.H / 2 + y1 * p.scale * persp];
+  };
+  ctx.strokeStyle = '#0000002a'; ctx.lineWidth = dpr;
+  ctx.beginPath();
+  for (const [a, b] of [[[-1,-1,-1],[1,-1,-1]],[[-1,1,-1],[1,1,-1]],[[-1,-1,1],[1,-1,1]],[[-1,1,1],[1,1,1]],
+                        [[-1,-1,-1],[-1,1,-1]],[[1,-1,-1],[1,1,-1]],[[-1,-1,1],[-1,1,1]],[[1,-1,1],[1,1,1]],
+                        [[-1,-1,-1],[-1,-1,1]],[[1,-1,-1],[1,-1,1]],[[-1,1,-1],[-1,1,1]],[[1,1,-1],[1,1,1]]]) {
+    const [x0, y0] = corner(...a), [x1, y1] = corner(...b);
+    ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
+  }
+  ctx.stroke();
+
+  const empty = $('showEmpty').checked;
+  ctx.fillStyle = '#00000014';
+  for (const i of cube.order) {
+    const s = cube.size[i];
+    if (!cube.real[i]) {
+      if (empty) { const d = Math.max(1, s * 0.18); ctx.fillStyle = '#0000001c'; ctx.fillRect(cube.px[i] - d / 2, cube.py[i] - d / 2, d, d); }
+      continue;
+    }
+    ctx.fillStyle = cube.fill[i];
+    ctx.fillRect(cube.px[i] - s / 2, cube.py[i] - s / 2, s, s);
+  }
+  if (cube.hover >= 0) {
+    const i = cube.hover, s = cube.size[i];
+    ctx.strokeStyle = '#111'; ctx.lineWidth = 2 * dpr;
+    ctx.strokeRect(cube.px[i] - s / 2, cube.py[i] - s / 2, s, s);
+  }
+}
+
+function cubeRedraw() { if (!cube.queued) { cube.queued = true; requestAnimationFrame(cubeDraw); } }
+function renderCube() { cubeData(); cubeRedraw(); }
+
+function cubePick(ev) {
+  const cv = $('cube'), r = cv.getBoundingClientRect(), dpr = cv.width / r.width;
+  const mx = (ev.clientX - r.left) * dpr, my = (ev.clientY - r.top) * dpr;
+  for (let k = CELLS - 1; k >= 0; k--) {          // nearest first
+    const i = cube.order[k];
+    if (!cube.real[i]) continue;
+    const h2 = cube.size[i] / 2;
+    if (Math.abs(mx - cube.px[i]) <= h2 && Math.abs(my - cube.py[i]) <= h2) return i;
+  }
+  return -1;
+}
+
+function cubeTip(ev, i) {
+  const tip = $('cubeTip');
+  const picture = showingPicture() && state.picture;
+  if (i < 0 || !(picture || state.result)) { tip.hidden = true; return; }
+  const d = cube.digits[i];
+  const c = cube.chars[i], X = cube.xyz[i * 3], Y = cube.xyz[i * 3 + 1], Z = cube.xyz[i * 3 + 2];
+  if (picture) {
+    const row = 25 * d[0] + 5 * d[2] + d[4], col = 25 * d[1] + 5 * d[3] + d[5];
+    tip.textContent = `${c}   cell ${i}\npath ${d.join('.')}\npixel row ${row}, column ${col}\nxyz  ${X}, ${Y}, ${Z}\n${state.picture.colours[i]}`;
+  } else {
+    const D = state.result.depth, path = d.slice(CUBE_DEPTH - D);
+    const leaf = nodeAt(layerTree(), path.slice(0, -1));
+    tip.textContent = `${c === ' ' ? '␣' : c === '\n' ? '⏎' : c}   cell ${i}\npath ${path.join('.')}\nxyz  ${X}, ${Y}, ${Z}\n${leaf.colour} ${leaf.colour_name}`;
+  }
+  const r = $('cube').getBoundingClientRect();
+  tip.style.left = `${ev.clientX - r.left}px`; tip.style.top = `${ev.clientY - r.top}px`;
+  tip.hidden = false;
+}
+
+(() => {
+  const cv = $('cube');
+  cv.addEventListener('pointerdown', ev => {
+    cube.drag = { x: ev.clientX, y: ev.clientY, moved: false };
+    cv.setPointerCapture(ev.pointerId); cv.classList.add('dragging');
+  });
+  cv.addEventListener('pointermove', ev => {
+    if (cube.drag) {
+      const dx = ev.clientX - cube.drag.x, dy = ev.clientY - cube.drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 2) cube.drag.moved = true;
+      cube.yaw += dx * 0.008; cube.pitch = Math.max(-1.5, Math.min(1.5, cube.pitch + dy * 0.008));
+      cube.drag.x = ev.clientX; cube.drag.y = ev.clientY;
+      $('cubeTip').hidden = true; cubeRedraw(); return;
+    }
+    const i = cubePick(ev);
+    if (i !== cube.hover) { cube.hover = i; cubeRedraw(); }
+    cubeTip(ev, i);
+  });
+  cv.addEventListener('pointerup', ev => {
+    const click = cube.drag && !cube.drag.moved;
+    cube.drag = null; cv.classList.remove('dragging');
+    if (!click || !state.result) return;
+    // A picture's cells lead into the tree only once the picture's text has been analysed.
+    if (showingPicture() && (!state.picture || state.text !== state.picture.text)) return;
+    const i = cubePick(ev);
+    if (i < 0) return;
+    const D = state.result.depth;
+    state.path = cube.digits[i].slice(CUBE_DEPTH - D, CUBE_DEPTH - 1);   // the cell's leaf list
+    render();
+  });
+  cv.addEventListener('pointerleave', () => { cube.hover = -1; $('cubeTip').hidden = true; cubeRedraw(); });
+  cv.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    cube.zoom = Math.max(0.4, Math.min(6, cube.zoom * Math.exp(-ev.deltaY * 0.0012)));
+    cubeRedraw();
+  }, { passive: false });
+  $('explode').oninput = cubeRedraw;
+  $('showEmpty').onchange = cubeRedraw;
+  $('cubeReset').onclick = () => { cube.yaw = -0.65; cube.pitch = 0.5; cube.zoom = 1; cubeRedraw(); };
+  $('cubeFront').onclick = () => { cube.yaw = 0; cube.pitch = 0; $('explode').value = 0; cubeRedraw(); };
+  $('cubeColour').onchange = renderCube;
+  $('picAlpha').oninput = renderCube;
+  $('cubeLayout').onchange = () => { setLayout($('cubeLayout').value); cubeRedraw(); };
+  $('picFile').onchange = () => { if ($('picFile').files[0]) loadPicture($('picFile').files[0]); };
+  const wrap = cv.parentElement;
+  wrap.addEventListener('dragover', ev => { ev.preventDefault(); wrap.classList.add('drop'); });
+  wrap.addEventListener('dragleave', () => wrap.classList.remove('drop'));
+  wrap.addEventListener('drop', ev => {
+    ev.preventDefault(); wrap.classList.remove('drop');
+    const file = [...ev.dataTransfer.files].find(f => f.type.startsWith('image/'));
+    if (file) loadPicture(file);
+  });
+  $('spin').onclick = () => {
+    if (cube.spin) { cancelAnimationFrame(cube.spin); cube.spin = null; $('spin').textContent = '⟳ spin'; return; }
+    $('spin').textContent = '■ stop';
+    const step = () => { cube.yaw += 0.006; cubeDraw(); cube.spin = requestAnimationFrame(step); };
+    cube.spin = requestAnimationFrame(step);
+  };
+  window.addEventListener('resize', cubeRedraw);
+  cubeRedraw();
+})();
+
+// A picture becomes a 125 x 125 (depth-6) Unit on the server; the cube shows its pixels
+// in the picture layout, front on. Its text also goes into the text box, so "Analyse"
+// lets the model read it like any other Unit.
+async function loadPicture(file) {
+  $('cubeInfo').textContent = `turning ${file.name} into a Unit…`; $('err').textContent = '';
+  try {
+    const res = await fetch(`/api/image?mode=${$('picMode').value}`, { method: 'POST', body: file });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    state.picture = { ...data, name: file.name };
+    $('text').value = data.text;
+    $('cubeColour').value = 'picture';
+    setLayout('picture');
+    cube.yaw = 0; cube.pitch = 0; $('explode').value = 0;
+    renderCube();
+  } catch (e) {
+    $('cubeInfo').textContent = ''; $('err').textContent = e.message;
+  }
+}
+
+// ---------- data ----------
+async function analyse(keepPath = false) {
+  const text = $('text').value;
+  const checkpoint = $('ckpt').value;
+  if (!checkpoint) { $('err').textContent = 'No checkpoint saved yet — training writes the first one within a few minutes.'; return; }
+  $('go').disabled = true; $('err').textContent = '';
+  $('unitInfo').textContent = `analysing ${text.length.toLocaleString()} characters…`;
+  try {
+    const res = await fetch('/api/analyse', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, checkpoint }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    const prevLayers = state.result ? state.result.layers.length : 0;
+    state.result = data;
+    state.text = text;
+    state.guessed = new Set();
+    if (showingPicture() && (!state.picture || text !== state.picture.text)) {
+      $('cubeColour').value = 'emotion';   // new text: back to the model's colours
+      setLayout('tree');
+    }
+    if (!keepPath || !nodeAt(finalTree(), state.path)) state.path = [];
+    const L = data.layers.length - 1;
+    $('layer').max = L;
+    if (!keepPath || prevLayers !== data.layers.length) state.layer = L;
+    $('layer').value = state.layer;
+    $('unitInfo').textContent = `${text.length} chars · depth ${data.depth} · ${5 ** data.depth} cells`;
+    renderModelInfo();
+    render();
+  } catch (e) {
+    $('err').textContent = e.message;
+  } finally {
+    $('go').disabled = false;
+  }
+}
+
+async function loadCheckpoints() {
+  try {
+    const list = await (await fetch('/api/checkpoints')).json();
+    const sel = $('ckpt'); const prev = sel.value;
+    state.ckpts = list;
+    sel.replaceChildren(...list.map(c => h('option', { value: c.name },
+      `${c.name}${c.stage ? ` · ${c.stage}` : ''}${c.step !== null && c.step !== undefined ? ` step ${c.step}` : ''}`)));
+    const names = list.map(c => c.name);
+    sel.value = names.includes(prev) ? prev : (names.includes('final') ? 'final' : names[0] || '');
+    const live = list.find(c => c.name === 'live');
+    if ($('follow').checked && live && live.mtime !== state.liveMtime) {
+      state.liveMtime = live.mtime;
+      sel.value = 'live';
+      analyse(true);
+    }
+  } catch (e) { /* server restarting */ }
+}
+
+// ---------- training panel ----------
+function chart(svg, series, { yMin, yMax } = {}) {
+  const W = svg.clientWidth || 400, H = 150, pad = { l: 34, r: 8, t: 8, b: 18 };
+  const pts = series.flatMap(s => s.points);
+  if (!pts.length) { svg.replaceChildren(); return; }
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs) || 1;
+  const y0 = yMin ?? Math.min(...ys), y1 = yMax ?? Math.max(...ys);
+  const sx = x => pad.l + (x - x0) / ((x1 - x0) || 1) * (W - pad.l - pad.r);
+  const sy = y => pad.t + (1 - (y - y0) / ((y1 - y0) || 1)) * (H - pad.t - pad.b);
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text !== undefined) e.textContent = text; return e; };
+  const kids = [
+    el('line', { x1: pad.l, x2: W - pad.r, y1: H - pad.b, y2: H - pad.b, stroke: '#ddd' }),
+    el('text', { x: 2, y: pad.t + 8 }, y1.toFixed(2)),
+    el('text', { x: 2, y: H - pad.b }, y0.toFixed(2)),
+  ];
+  series.forEach(s => {
+    if (!s.points.length) return;
+    kids.push(el('polyline', { points: s.points.map(p => `${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(' '), fill: 'none', stroke: s.colour, 'stroke-width': 1.6 }));
+    const last = s.points[s.points.length - 1];
+    kids.push(el('text', { x: Math.min(sx(last[0]) + 3, W - 40), y: sy(last[1]) - 4, fill: s.colour }, s.name));
+  });
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.replaceChildren(...kids);
+}
+
+const STAGES = [['pretrain', 'language', '#868e96'], ['sft', 'emotions', '#3b5bdb'], ['rl', 'reinforce', '#e8590c']];
+
+async function loadStatus() {
+  let st;
+  try { st = await (await fetch('/api/status')).json(); } catch { return; }
+  const ev = st.events;
+  $('trainDot').className = 'dot' + (st.running ? ' on' : st.done ? ' done' : '');
+  const lastStep = ev.filter(e => e.step !== undefined).pop();
+  $('trainText').textContent = st.running ? `training · ${lastStep ? `${lastStep.stage} step ${lastStep.step}` : 'starting'}`
+    : st.done ? 'training finished' : ev.length ? 'training stopped' : 'no training run';
+
+  // Stage progress: steps are counted from the start of each stage.
+  const rows = [];
+  let offset = 0; const lossSeries = [];
+  for (const [stage, label, colour] of STAGES) {
+    const begin = ev.find(e => e.stage === stage && e.event === 'begin');
+    const steps = ev.filter(e => e.stage === stage && e.loss !== undefined && !e.event);
+    const done = steps.length ? steps[steps.length - 1].step + 1 : 0;
+    const total = begin ? begin.total : null;
+    const frac = total ? Math.min(1, done / total) : 0;
+    rows.push(h('span', {}, h('span', { class: 'chip', style: { background: colour } }), label),
+      h('div', { class: 'prog' }, h('i', { style: { width: `${(frac * 100).toFixed(1)}%`, background: colour } })),
+      h('span', { class: 'num' }, total ? `${done}/${total}` : '–'));
+    lossSeries.push({ name: stage, colour, points: steps.map(e => [offset + e.step, e.loss]) });
+    if (total) offset += total;
+  }
+  $('stages').replaceChildren(...rows);
+  chart($('lossChart'), lossSeries);
+
+  const vals = ev.filter(e => e.event === 'val' || e.event === 'done');
+  const f1 = [];
+  let off2 = 0;
+  for (const [stage, , colour] of STAGES) {
+    const begin = ev.find(e => e.stage === stage && e.event === 'begin');
+    f1.push({ name: stage, colour, points: vals.filter(v => v.stage === stage).map(v => [off2 + v.step, v.macro_f1]) });
+    if (begin) off2 += begin.total;
+  }
+  chart($('f1Chart'), f1, { yMin: 0, yMax: Math.max(0.6, ...vals.map(v => v.macro_f1 || 0)) });
+
+  if (vals.length) {
+    const keys = [...new Set(vals.flatMap(v => Object.keys(v)))].filter(k => !['time', 'stage', 'step', 'event'].includes(k));
+    $('valTable').replaceChildren(
+      h('tr', {}, h('th', {}, 'evaluation'), ...keys.map(k => h('th', {}, k.replace('f1_', 'F1 ').replace('_', ' ')))),
+      ...vals.map(v => h('tr', {}, h('td', {}, `${v.stage} ${v.event === 'done' ? 'final' : 'step ' + v.step}`),
+        ...keys.map(k => h('td', {}, v[k] === undefined || v[k] === null ? '' : Number(v[k]).toFixed(3))))));
+  }
+}
+
+// ---------- controls ----------
+$('go').onclick = () => analyse(false);
+$('sample').onclick = async () => {
+  $('sample').disabled = true;
+  try {
+    const s = await (await fetch('/api/sample')).json();
+    $('text').value = s.text;
+    await analyse(false);
+    $('unitInfo').textContent += ` · from ${s.source}`;
+  } catch (e) { $('err').textContent = e.message; }
+  finally { $('sample').disabled = false; }
+};
+$('text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) analyse(false); });
+$('layer').oninput = e => { state.layer = +e.target.value; render(); };
+$('showFocus').onchange = render;
+$('showGuess').onchange = render;
+$('follow').onchange = () => { state.liveMtime = null; loadCheckpoints(); };
+$('play').onclick = () => {
+  if (!state.result) return;
+  if (state.playing) { clearInterval(state.playing); state.playing = null; $('play').textContent = '▶'; return; }
+  const L = state.result.layers.length - 1;
+  state.layer = 0; render(); $('layer').value = 0; $('play').textContent = '■';
+  state.playing = setInterval(() => {
+    if (state.layer >= L) { clearInterval(state.playing); state.playing = null; $('play').textContent = '▶'; return; }
+    state.layer++; $('layer').value = state.layer; render();
+  }, 900);
+};
+document.addEventListener('keydown', e => {
+  if (!state.result || ['TEXTAREA', 'SELECT', 'INPUT'].includes(e.target.tagName)) return;
+  const node = nodeAt(finalTree(), state.path);
+  if (/^[0-4]$/.test(e.key) && node.children && node.children[+e.key].chars) {
+    state.path = [...state.path, +e.key]; render();
+  } else if ((e.key === 'Backspace' || e.key === 'ArrowUp' || e.key === 'Escape') && state.path.length) {
+    state.path = state.path.slice(0, -1); render(); e.preventDefault();
+  } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && state.path.length) {
+    const last = state.path[state.path.length - 1] + (e.key === 'ArrowRight' ? 1 : -1);
+    if (last >= 0 && last < 5) { state.path = [...state.path.slice(0, -1), last]; render(); }
+  } else if (e.key === '[' || e.key === ']') {
+    const L = state.result.layers.length - 1;
+    state.layer = Math.max(0, Math.min(L, state.layer + (e.key === ']' ? 1 : -1)));
+    $('layer').value = state.layer; render();
+  }
+});
+window.addEventListener('resize', loadStatus);
+
+(async () => {
+  await loadCheckpoints();
+  loadStatus();
+  if ($('ckpt').value && new URLSearchParams(location.search).has('sample')) {
+    $('sample').click();
+  } else if ($('ckpt').value) {
+    const wanted = pathFromHash();
+    const startLayer = new URLSearchParams(location.search).get('layer');
+    await analyse(false);
+    if (!state.result) return;
+    if (wanted.length && nodeAt(finalTree(), wanted)) state.path = wanted;
+    if (startLayer !== null) {
+      state.layer = Math.max(0, Math.min(state.result.layers.length - 1, +startLayer || 0));
+      $('layer').value = state.layer;
+    }
+    render();
+  }
+  setInterval(loadStatus, 5000);
+  setInterval(loadCheckpoints, 10000);
+})();
+</script>
+</body>
+</html>

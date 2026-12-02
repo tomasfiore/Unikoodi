@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unikoodi"
+version = "0.1.0"
+description = "Text, pictures and corpora as 5-ary Units: a featherweight structured language for AI models."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Unikoodi contributors" }]
+requires-python = ">=3.10"
+keywords = ["text", "tree", "hierarchical", "corpus", "nlp", "emotion", "unicode", "dataset"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing",
+    "Typing :: Typed",
+]
+dependencies = []  # the Unit core is pure Python
+
+[project.optional-dependencies]
+image = ["pillow>=10"]
+corpus = ["mwparserfromhell>=0.6", "pyarrow>=14"]
+emotion = ["torch>=2.2", "pyarrow>=14"]
+viewer = ["unikoodi[emotion,image]"]
+all = ["unikoodi[image,corpus,emotion,viewer]"]
+dev = ["unikoodi[all]", "ruff>=0.6", "build>=1.2"]
+
+[project.scripts]
+unikoodi = "unikoodi.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/OWNER/unikoodi"
+Issues = "https://github.com/OWNER/unikoodi/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"unikoodi.viewer" = ["static/*.html"]
+"unikoodi" = ["py.typed"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E731",   # small lambdas as values are used deliberately
+    "B008",   # function calls in defaults (Path objects)
+    "B905",   # zip() over sequences built to the same length
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B017"]

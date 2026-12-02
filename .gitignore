@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.ruff_cache/
+.pytest_cache/
+
+# Data, digested Units and models: large, regenerable, and partly under their own
+# licences (see README "Data"). Recreate with scripts/ and `unikoodi corpus` / `emotion`.
+library/
+unit_library/
+models/
+*.unit
+*.unit.tmp
+*.index.jsonl
+*.pt
+
+# Temporary compatibility wrappers from before the src/ layout
+/classes.py
+/corpus.py
+/emotion_color.py
+/unit_image.py
+/unit_viewer.py
+/emotion/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store

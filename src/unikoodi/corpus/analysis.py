@@ -1,0 +1,239 @@
+"""Statistics and emotion colours for digested Units."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from ..unit import Unit
+from .reading import iter_articles, iter_chunks
+from .text import openings  # noqa: F401  (re-exported for colour_units callers)
+
+MODEL_LANGUAGES = ("en", "fi")  # what the emotion model was trained on
+
+
+def colour_units(paths, model_path: Path, windows: int = 256, threads: int = 0) -> list:
+    """Read each Unit with the emotion model and attach its emotion colour to the .unit header.
+
+    Each Unit is judged by up to `windows` paragraph openings spread through it. The header
+    gets an "emotion" block: mean emotion probabilities, intensity (mean of each window's
+    strongest emotion), dominant colour as #RRGGBBAA (alpha = intensity), blended colour,
+    colour weights, the model used, and whether the text's language is one the model knows.
+    """
+    import os
+
+    import torch
+
+    from ..emotion.analyse import _hex, _rgb
+    from ..emotion.config import COLOUR_NAMES, COLOURS, EMOTIONS, LABELS, NEUTRAL, WINDOW
+    from ..emotion.model import load
+    torch.set_num_threads(threads or os.cpu_count())
+    model, vocab, _, extra = load(model_path)
+    model_info = {"file": Path(model_path).name, "stage": extra.get("stage"), "step": extra.get("step")}
+    results = []
+    for path in paths:
+        header = Unit.peek(path)
+        texts = openings(Unit.load(path, verify=False).text, windows, WINDOW)
+        probs, cols = [], []
+        with torch.no_grad():
+            for i in range(0, len(texts), 64):
+                ids = torch.tensor([vocab.encode_window(t) for t in texts[i:i + 64]])
+                e, c = model(ids)
+                probs += e.sigmoid().tolist()
+                cols += c.softmax(-1).tolist()
+        n = max(1, len(probs))
+        mean_e = [sum(p[k] for p in probs) / n for k in range(len(LABELS))]
+        mean_c = [sum(c[k] for c in cols) / n for k in range(len(COLOURS))]
+        intensity = sum(max(p[:NEUTRAL]) for p in probs) / n
+        ranked = sorted(range(len(COLOURS)), key=lambda k: -mean_c[k])
+        top = COLOUR_NAMES[ranked[0]]
+        blend = [sum(mean_c[k] * _rgb(COLOURS[name])[i] for k, name in enumerate(COLOUR_NAMES)) for i in range(3)]
+        language = header["extra"].get("language", "")
+        block = {
+            "colour": _hex(_rgb(COLOURS[top]), intensity), "colour_name": top,
+            "blend": _hex(blend, intensity), "intensity": round(intensity, 4),
+            "top_emotion": EMOTIONS[max(range(len(EMOTIONS)), key=lambda k: mean_e[k])],
+            "emotions": {LABELS[k]: round(v, 4) for k, v in enumerate(mean_e)},
+            "palette": {COLOUR_NAMES[k]: round(mean_c[k], 4) for k in ranked[:5]},
+            "windows": len(probs), "model": model_info,
+            "reliable": language in MODEL_LANGUAGES,
+        }
+        Unit.annotate(path, emotion=block)
+        results.append({"path": str(path), "title": header["extra"].get("title"), "language": language,
+                        "era": header["extra"].get("era"), **block})
+    return results
+
+
+def render_colours(results: list) -> str:
+    lines = [f"{'colour':<10} {'name':<7} {'int':>4}  {'emotion':<12} {'lang':<4} {'era':<13} title"]
+    for r in sorted(results, key=lambda r: (not r["reliable"], r["language"], r["colour_name"])):
+        flag = "" if r["reliable"] else "  (outside model languages)"
+        lines.append(f"{r['colour']:<10} {r['colour_name']:<7} {r['intensity']:>4.2f}  {r['top_emotion']:<12} "
+                     f"{r['language']:<4} {(r['era'] or ''):<13} {(r['title'] or '')[:45]}{flag}")
+    return "\n".join(lines)
+
+
+_WORD = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
+
+
+def corpus_stats(unit_path: Path, top: int = 30) -> dict:
+    """Size, article lengths, letters, words and branch layout of a digested Unit."""
+    from collections import Counter
+    unit_path = Path(unit_path)
+    header = Unit.peek(unit_path)
+    depth, length = header["depth"], header["length"]
+    BRANCH_SIZE = 5 ** (depth - 1)
+    entries = [json.loads(line) for line in open(unit_path.with_suffix(".index.jsonl"), encoding="utf-8")]
+    lengths = sorted(e["length"] for e in entries)
+    pct = lambda p: lengths[min(len(lengths) - 1, int(p * len(lengths)))]  # noqa: E731
+
+    letters, words, total = Counter(), Counter(), 0
+    for chunk in iter_chunks(unit_path):
+        letters.update(chunk)
+        words.update(w.lower() for w in _WORD.findall(chunk))
+        total += len(chunk)
+    alpha = sum(n for c, n in letters.items() if c.isalpha())
+    latin = sum(n for c, n in letters.items() if c.isalpha() and ord(c) < 0x250)
+    folded = Counter()  # letters with case folded together
+    for c, n in letters.items():
+        if c.isalpha():
+            folded[c.lower()] += n
+
+    branches = []
+    for b in range(5):
+        lo, hi = b * BRANCH_SIZE, (b + 1) * BRANCH_SIZE
+        inside = [e for e in entries if lo <= e["start"] < hi]
+        branches.append({"branch": b, "chars": max(0, min(length, hi) - lo), "articles": len(inside),
+                         "first": inside[0]["title"] if inside else None,
+                         "last": inside[-1]["title"] if inside else None})
+    return {
+        "unit": unit_path.name, "source": header["extra"].get("source"), "articles": len(entries),
+        "characters": length, "depth": depth, "capacity": 5 ** depth,
+        "fill": length / 5 ** depth, "branch_size": BRANCH_SIZE,
+        "article_length": {"median": pct(0.5), "mean": sum(lengths) / len(lengths), "p10": pct(0.1),
+                           "p90": pct(0.9), "max": lengths[-1]},
+        "longest": [(e["title"], e["length"]) for e in sorted(entries, key=lambda e: -e["length"])[:10]],
+        "distinct_characters": len(letters), "letters_share": alpha / total,
+        "latin_share_of_letters": latin / max(1, alpha),
+        "finnish_letters_per_1000": {c: 1000 * folded[c] / max(1, alpha) for c in "äöå"},
+        "top_letters": [(c, n / max(1, alpha)) for c, n in folded.most_common(top)],
+        "words": sum(words.values()), "distinct_words": len(words),
+        "top_words": words.most_common(top),
+        "branches": branches,
+    }
+
+
+def corpus_emotions(unit_path: Path, model_path: Path, sample: int = 3000, seed: int = 0,
+                    batch: int = 64, threads: int = 2) -> dict:
+    """Emotion and colour of a random sample of article openings (first 125 body characters).
+
+    The model reads one 125-character window, so each article is judged by how it opens;
+    articles are also grouped by the Unit's five top-level branches.
+    """
+    import random
+
+    import torch
+
+    from ..emotion.config import COLOUR_NAMES, COLOURS, EMOTIONS, LABELS, WINDOW
+    from ..emotion.model import load
+    torch.set_num_threads(threads)
+    model, vocab, thresholds, extra = load(model_path)
+    unit_path = Path(unit_path)
+    header = Unit.peek(unit_path)
+    branch_size = 5 ** (header["depth"] - 1)
+    count = sum(1 for _ in open(unit_path.with_suffix(".index.jsonl"), encoding="utf-8"))
+    rng = random.Random(seed)
+    wanted = set(rng.sample(range(count), min(sample, count)))
+
+    rows = []
+    for entry, text in iter_articles(unit_path, wanted):
+        title, _, body = text.partition("\n\n")
+        rows.append((entry, body.replace("\n", " ")[:WINDOW]))
+
+    probs, cols = [], []
+    with torch.no_grad():
+        for i in range(0, len(rows), batch):
+            ids = torch.tensor([vocab.encode_window(t) for _, t in rows[i:i + batch]])
+            e, c = model(ids)
+            probs += e.sigmoid().tolist()
+            cols += c.softmax(-1).tolist()
+
+    n = len(rows)
+    mean = [sum(p[k] for p in probs) / n for k in range(len(LABELS))]
+    detected = [sum(p[k] >= thresholds[k] for p in probs) / n for k in range(len(LABELS))]
+    dominant = [0] * len(EMOTIONS)
+    colour_counts = [0] * len(COLOURS)
+    for p, c in zip(probs, cols):
+        dominant[max(range(len(EMOTIONS)), key=lambda k: p[k])] += 1
+        colour_counts[max(range(len(COLOURS)), key=lambda k: c[k])] += 1
+
+    def describe(idx):
+        p, c = probs[idx], cols[idx]
+        k = max(range(len(COLOURS)), key=lambda j: c[j])
+        return {"title": rows[idx][0]["title"], "opening": rows[idx][1][:90],
+                "colour": COLOURS[COLOUR_NAMES[k]], "colour_name": COLOUR_NAMES[k],
+                "intensity": round(max(p[:len(EMOTIONS)]), 3)}
+
+    strongest = {LABELS[k]: [describe(i) for i in sorted(range(n), key=lambda i: -probs[i][k])[:5]]
+                 for k in range(len(EMOTIONS))}
+    branches = []
+    for b in range(5):
+        members = [i for i in range(n) if rows[i][0]["start"] // branch_size == b]
+        if not members:
+            branches.append({"branch": b, "articles": 0})
+            continue
+        bc = [sum(cols[i][k] for i in members) / len(members) for k in range(len(COLOURS))]
+        be = [sum(probs[i][k] for i in members) / len(members) for k in range(len(EMOTIONS))]
+        top_c = max(range(len(COLOURS)), key=lambda k: bc[k])
+        branches.append({"branch": b, "articles": len(members), "colour_name": COLOUR_NAMES[top_c],
+                         "colour": COLOURS[COLOUR_NAMES[top_c]],
+                         "top_emotion": EMOTIONS[max(range(len(EMOTIONS)), key=lambda k: be[k])]})
+    return {
+        "unit": unit_path.name, "model": Path(model_path).name, "model_stage": extra.get("stage"),
+        "sample": n, "mean": dict(zip(LABELS, mean)), "detected_share": dict(zip(LABELS, detected)),
+        "dominant_share": {EMOTIONS[k]: dominant[k] / n for k in range(len(EMOTIONS))},
+        "colour_share": {COLOUR_NAMES[k]: colour_counts[k] / n for k in range(len(COLOURS))},
+        "strongest": strongest, "branches": branches,
+    }
+
+
+def render_stats(s: dict) -> str:
+    al = s["article_length"]
+    lines = [
+        f"{s['unit']}: {s['articles']:,} articles, {s['characters']:,} characters",
+        f"Unit depth {s['depth']} ({s['capacity']:,} cells, {s['fill']:.1%} filled); "
+        f"each top-level branch holds {s['branch_size']:,} cells",
+        f"article length: median {al['median']:,}, mean {al['mean']:,.0f}, 10–90% {al['p10']:,}–{al['p90']:,}, "
+        f"longest {al['max']:,}",
+        "longest: " + ", ".join(f"{t} ({n:,})" for t, n in s["longest"][:5]),
+        f"{s['distinct_characters']:,} distinct characters; letters are {s['letters_share']:.1%} of the text, "
+        f"{s['latin_share_of_letters']:.2%} of letters Latin",
+        "per 1000 letters: " + ", ".join(f"{c} {v:.1f}" for c, v in s["finnish_letters_per_1000"].items()),
+        "commonest letters: " + " ".join(f"{c} {v:.1%}" for c, v in s["top_letters"][:12]),
+        f"{s['words']:,} words, {s['distinct_words']:,} distinct",
+        "commonest words: " + ", ".join(w for w, _ in s["top_words"][:25]),
+        "branches:",
+    ]
+    for b in s["branches"]:
+        lines.append(f"  {b['branch']}: {b['chars']:>12,} chars  {b['articles']:>8,} articles  "
+                     f"{b['first'] or '-'} … {b['last'] or '-'}")
+    return "\n".join(lines)
+
+
+def render_emotions(r: dict) -> str:
+    pct = lambda d: ", ".join(f"{k} {v:.0%}" for k, v in sorted(d.items(), key=lambda kv: -kv[1]))  # noqa: E731
+    lines = [
+        f"{r['unit']}: {r['sample']:,} article openings read by {r['model']} (stage {r['model_stage']})",
+        "strongest emotion per article: " + pct(r["dominant_share"]),
+        "detected (over threshold):     " + pct({k: v for k, v in r["detected_share"].items()}),
+        "dominant colour:               " + pct({k: v for k, v in r["colour_share"].items() if v > 0}),
+        "most strongly …",
+    ]
+    for emotion, rows in r["strongest"].items():
+        lines.append(f"  {emotion:<12} " + " | ".join(f"{x['title']} ({x['colour_name']})" for x in rows[:3]))
+    lines.append("top-level branches:")
+    for b in r["branches"]:
+        if b["articles"]:
+            lines.append(f"  {b['branch']}: {b['articles']:>5} sampled  {b['colour']} {b['colour_name']:<7} "
+                         f"mostly {b['top_emotion']}")
+    return "\n".join(lines)
