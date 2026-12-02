@@ -9,6 +9,9 @@ First public version.
 ### Added
 - `Unit`: immutable 5-ary tree over a string — paths, branches, split/merge, map/zip/reduce,
   diff/patch, level similarity, search, numeric codes, JSON, SHA-256 digest.
+- Typed leaf cells (`unikoodi.cells`): integers 0–5, booleans, unorms (256 levels) and empty
+  cells stored as Private Use Area characters; `Unit.from_values`, `values`, `value`,
+  `with_value`, `nested_values`, `map_values`, `kinds`.
 - `.unit` file format: fixed 4096-byte JSON header plus UTF-8 text; `UnitWriter` for streaming,
   `Unit.peek`, `Unit.annotate` (in-place header metadata), checksum verification.
 - Pictures as Units (`Unit.from_image`, `Unit.to_image`) with interleaved row/column paths and

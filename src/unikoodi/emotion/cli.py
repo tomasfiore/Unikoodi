@@ -33,7 +33,8 @@ def cmd_train(args):
     from .train import run
     run(start=args.start, pretrain_steps=args.pretrain_steps, sft_epochs=args.sft_epochs,
         rl_steps=args.rl_steps, dim=args.dim, layers=args.layers, heads=args.heads,
-        threads=args.threads, seed=args.seed, limit=args.limit, resume=args.resume)
+        threads=args.threads, seed=args.seed, limit=args.limit, resume=args.resume,
+        neutral_per_source=args.neutral_per_source, balance=not args.no_balance)
 
 
 def cmd_analyse(args):
@@ -63,6 +64,9 @@ def main(argv=None):
     t.add_argument("--threads", type=int, default=0, help="CPU threads (0 = all)")
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--limit", type=int, help="train on this many examples (quick checks)")
+    t.add_argument("--neutral-per-source", type=int, default=6000,
+                   help="neutral prose openings per Wikipedia (Simple English, Finnish); 0 = none")
+    t.add_argument("--no-balance", action="store_true", help="don't repeat Finnish items to match English")
     t.add_argument("--resume", action="store_true",
                    help="continue an interrupted run from models/resume.pt (its settings win)")
     t.set_defaults(func=cmd_train)

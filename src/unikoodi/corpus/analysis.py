@@ -12,25 +12,22 @@ from .text import openings  # noqa: F401  (re-exported for colour_units callers)
 MODEL_LANGUAGES = ("en", "fi")  # what the emotion model was trained on
 
 
-def colour_units(paths, model_path: Path, windows: int = 256, threads: int = 0) -> list:
-    """Read each Unit with the emotion model and attach its emotion colour to the .unit header.
+LANGUAGE_CODES = {"English": "en", "Finnish": "fi"}  # Gutenberg names -> codes
+MIN_GROUP = 5  # languages with fewer texts are compared with the whole collection
 
-    Each Unit is judged by up to `windows` paragraph openings spread through it. The header
-    gets an "emotion" block: mean emotion probabilities, intensity (mean of each window's
-    strongest emotion), dominant colour as #RRGGBBAA (alpha = intensity), blended colour,
-    colour weights, the model used, and whether the text's language is one the model knows.
-    """
+
+def read_units(paths, model_path: Path, windows: int = 256, threads: int = 0) -> list:
+    """The emotion model's raw reading of each Unit, from up to `windows` paragraph openings."""
     import os
 
     import torch
 
-    from ..emotion.analyse import _hex, _rgb
-    from ..emotion.config import COLOUR_NAMES, COLOURS, EMOTIONS, LABELS, NEUTRAL, WINDOW
+    from ..emotion.config import NEUTRAL, WINDOW
     from ..emotion.model import load
     torch.set_num_threads(threads or os.cpu_count())
     model, vocab, _, extra = load(model_path)
     model_info = {"file": Path(model_path).name, "stage": extra.get("stage"), "step": extra.get("step")}
-    results = []
+    readings = []
     for path in paths:
         header = Unit.peek(path)
         texts = openings(Unit.load(path, verify=False).text, windows, WINDOW)
@@ -42,34 +39,99 @@ def colour_units(paths, model_path: Path, windows: int = 256, threads: int = 0) 
                 probs += e.sigmoid().tolist()
                 cols += c.softmax(-1).tolist()
         n = max(1, len(probs))
-        mean_e = [sum(p[k] for p in probs) / n for k in range(len(LABELS))]
-        mean_c = [sum(c[k] for c in cols) / n for k in range(len(COLOURS))]
-        intensity = sum(max(p[:NEUTRAL]) for p in probs) / n
-        ranked = sorted(range(len(COLOURS)), key=lambda k: -mean_c[k])
-        top = COLOUR_NAMES[ranked[0]]
-        blend = [sum(mean_c[k] * _rgb(COLOURS[name])[i] for k, name in enumerate(COLOUR_NAMES)) for i in range(3)]
         language = header["extra"].get("language", "")
-        block = {
-            "colour": _hex(_rgb(COLOURS[top]), intensity), "colour_name": top,
-            "blend": _hex(blend, intensity), "intensity": round(intensity, 4),
-            "top_emotion": EMOTIONS[max(range(len(EMOTIONS)), key=lambda k: mean_e[k])],
-            "emotions": {LABELS[k]: round(v, 4) for k, v in enumerate(mean_e)},
-            "palette": {COLOUR_NAMES[k]: round(mean_c[k], 4) for k in ranked[:5]},
-            "windows": len(probs), "model": model_info,
-            "reliable": language in MODEL_LANGUAGES,
-        }
-        Unit.annotate(path, emotion=block)
-        results.append({"path": str(path), "title": header["extra"].get("title"), "language": language,
-                        "era": header["extra"].get("era"), **block})
+        readings.append({
+            "path": str(path), "title": header["extra"].get("title"), "era": header["extra"].get("era"),
+            "language": LANGUAGE_CODES.get(language, language), "windows": len(probs), "model": model_info,
+            "emotions": [sum(p[k] for p in probs) / n for k in range(len(probs[0]) if probs else 9)],
+            "colours": [sum(c[k] for c in cols) / n for k in range(len(cols[0]) if cols else 11)],
+            "intensity": sum(max(p[:NEUTRAL]) for p in probs) / n,
+        })
+    return readings
+
+
+def _mean_std(rows: list) -> tuple:
+    n = len(rows)
+    mean = [sum(r[k] for r in rows) / n for k in range(len(rows[0]))]
+    std = [max(0.01, (sum((r[k] - mean[k]) ** 2 for r in rows) / n) ** 0.5) for k in range(len(rows[0]))]
+    return mean, std
+
+
+def relative_colours(readings: list) -> list:
+    """Emotion blocks that compare each text with the average of its own language.
+
+    The model's raw readings lean heavily on language (every Finnish text reads alike), so
+    the colour reported is the one a text has *more of than its language's average*, and the
+    emotion is the one it stands out on most (largest z-score). Intensity is how far it
+    stands out (z / 3, capped at 1). The raw reading is kept under "absolute".
+    """
+    from ..emotion.analyse import _hex, _rgb
+    from ..emotion.config import COLOUR_NAMES, COLOURS, EMOTIONS, LABELS
+
+    groups = {}
+    for r in readings:
+        groups.setdefault(r["language"], []).append(r)
+    everyone = (_mean_std([r["emotions"] for r in readings]), _mean_std([r["colours"] for r in readings]))
+    blocks = []
+    for r in readings:
+        group = groups[r["language"]]
+        if len(group) >= MIN_GROUP:
+            (e_mean, e_std), (c_mean, c_std) = _mean_std([g["emotions"] for g in group]), \
+                _mean_std([g["colours"] for g in group])
+            basis = {"group": r["language"], "size": len(group)}
+        else:
+            (e_mean, e_std), (c_mean, c_std) = everyone
+            basis = {"group": "all texts", "size": len(readings)}
+        ez = [(r["emotions"][k] - e_mean[k]) / e_std[k] for k in range(len(EMOTIONS))]
+        cz = [(r["colours"][k] - c_mean[k]) / c_std[k] for k in range(len(COLOURS))]
+        top_e = max(range(len(EMOTIONS)), key=lambda k: ez[k])
+        top_c = max(range(len(COLOURS)), key=lambda k: cz[k])
+        intensity = min(1.0, max(0.0, ez[top_e] / 3))
+        raw_top_c = max(range(len(COLOURS)), key=lambda k: r["colours"][k])
+        blocks.append({
+            "method": f"relative to {basis['size']} texts ({basis['group']})",
+            "colour": _hex(_rgb(COLOURS[COLOUR_NAMES[top_c]]), intensity),
+            "colour_name": COLOUR_NAMES[top_c], "intensity": round(intensity, 4),
+            "top_emotion": EMOTIONS[top_e],
+            "distinctive": {EMOTIONS[k]: round(ez[k], 2)
+                            for k in sorted(range(len(EMOTIONS)), key=lambda k: -ez[k])[:3]},
+            "absolute": {
+                "colour": _hex(_rgb(COLOURS[COLOUR_NAMES[raw_top_c]]), r["intensity"]),
+                "colour_name": COLOUR_NAMES[raw_top_c], "intensity": round(r["intensity"], 4),
+                "top_emotion": EMOTIONS[max(range(len(EMOTIONS)), key=lambda k: r["emotions"][k])],
+                "emotions": {LABELS[k]: round(v, 4) for k, v in enumerate(r["emotions"])},
+            },
+            "windows": r["windows"], "model": r["model"],
+            "reliable": r["language"] in MODEL_LANGUAGES,
+            "note": None if r["language"] in MODEL_LANGUAGES else "language outside the model's training data",
+        })
+    return blocks
+
+
+def colour_units(paths, model_path: Path, windows: int = 256, threads: int = 0) -> list:
+    """Read each Unit with the emotion model and write its emotion colour into the .unit header.
+
+    The colour is relative to the other texts in the same language (see relative_colours);
+    the header's "emotion" block also keeps the raw reading, the model used, and whether the
+    text's language is one the model was trained on.
+    """
+    readings = read_units(paths, model_path, windows, threads)
+    results = []
+    for r, block in zip(readings, relative_colours(readings)):
+        block = {k: v for k, v in block.items() if v is not None}
+        Unit.annotate(r["path"], emotion=block)
+        results.append({"path": r["path"], "title": r["title"], "language": r["language"], "era": r["era"],
+                        **block})
     return results
 
 
 def render_colours(results: list) -> str:
-    lines = [f"{'colour':<10} {'name':<7} {'int':>4}  {'emotion':<12} {'lang':<4} {'era':<13} title"]
+    lines = [f"{'colour':<10} {'name':<7} {'int':>4}  {'stands out on':<14} {'lang':<4} {'era':<13} title"]
     for r in sorted(results, key=lambda r: (not r["reliable"], r["language"], r["colour_name"])):
         flag = "" if r["reliable"] else "  (outside model languages)"
-        lines.append(f"{r['colour']:<10} {r['colour_name']:<7} {r['intensity']:>4.2f}  {r['top_emotion']:<12} "
-                     f"{r['language']:<4} {(r['era'] or ''):<13} {(r['title'] or '')[:45]}{flag}")
+        title = (r["title"] or "").replace("\n", " ")[:45]
+        lines.append(f"{r['colour']:<10} {r['colour_name']:<7} {r['intensity']:>4.2f}  {r['top_emotion']:<14} "
+                     f"{r['language']:<4} {(r['era'] or ''):<13} {title}{flag}")
     return "\n".join(lines)
 
 

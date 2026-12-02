@@ -330,6 +330,52 @@ class Unit:
             i = self._text.find(sub, i + 1)
         return paths
 
+    # --- typed cells: int 0-5, bool, unorm, None (see unikoodi.cells) ---------
+
+    @classmethod
+    def from_values(cls, values, pad: str = " ") -> "Unit":
+        """A Unit whose cells hold `values`: ints 0-5, bools, floats 0.0-1.0, None, or characters."""
+        from .cells import encode_all
+        return cls(encode_all(values), pad)
+
+    def values(self, padded: bool = True) -> list:
+        """Every cell's value in order; padding cells (past the text) read as None."""
+        from .cells import decode
+        out = [decode(c) for c in self._text]
+        return out + [None] * (self.capacity() - len(out)) if padded else out
+
+    def value_at(self, index: int):
+        """The value of cell `index` (None for padding)."""
+        from .cells import decode
+        if not 0 <= index < self.capacity():
+            raise IndexError(f"index {index} out of range for capacity {self.capacity()}")
+        return decode(self._text[index]) if index < len(self._text) else None
+
+    def value(self, path):
+        """The value of the cell at a full `path`."""
+        return self.value_at(self.index_of(path))
+
+    def with_value(self, path, value) -> "Unit":
+        """New Unit with the cell at full `path` set to `value` (any cell type)."""
+        from .cells import encode
+        return self.replace(path, encode(value))
+
+    def nested_values(self) -> list:
+        """Like to_nested(), with each cell's value in place of its character."""
+        return self._build(self.values())
+
+    def map_values(self, fn) -> "Unit":
+        """New Unit with `fn(value) -> value` applied to every cell of the text."""
+        from .cells import decode, encode_all
+        return Unit(encode_all(fn(decode(c)) for c in self._text), self._pad)
+
+    def kinds(self) -> dict:
+        """How many cells of each kind the text holds: char, int, bool, unorm, empty."""
+        from collections import Counter
+
+        from .cells import kind
+        return dict(Counter(kind(c) for c in self._text))
+
     # --- numeric view -------------------------------------------------------
 
     def to_codes(self, depth: int | None = None) -> list:

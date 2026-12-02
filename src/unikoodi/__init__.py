@@ -15,7 +15,8 @@ The core (Unit, UnitWriter, .unit files) has no dependencies. Optional parts:
     unikoodi.emotion   emotion -> colour model over Units      pip install 'unikoodi[emotion]'
     unikoodi.viewer    local web viewer                        pip install 'unikoodi[viewer]'
 """
+from . import cells
 from .unit import BRANCH, HEADER_SIZE, Unit, UnitWriter
 
 __version__ = "0.1.0"
-__all__ = ["BRANCH", "HEADER_SIZE", "Unit", "UnitWriter", "__version__"]
+__all__ = ["BRANCH", "HEADER_SIZE", "Unit", "UnitWriter", "cells", "__version__"]

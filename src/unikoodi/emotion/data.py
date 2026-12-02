@@ -65,10 +65,15 @@ def load_dair(split: str) -> list:
             for r in _parquet(path)]
 
 
+EMOLEX = LIB / "emotion" / "nrc" / "NRC-Emotion-Lexicon.zip"
+_WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
+
+
 class ColourLexicon:
     """NRC Word-Colour Association Lexicon: word -> distribution over the 11 colours."""
 
-    def __init__(self, path: Path = LIB / "emotion" / "nrc" / "NRC-Colour-Lexicon-v0.92.zip"):
+    def __init__(self, path: Path = LIB / "emotion" / "nrc" / "NRC-Colour-Lexicon-v0.92.zip",
+                 finnish: bool | Path = True):
         votes = defaultdict(lambda: [0.0] * len(COLOURS))
         senses = Counter()
         with zipfile.ZipFile(path) as z:
@@ -93,12 +98,47 @@ class ColourLexicon:
             raise ValueError(f"no colour entries found in {path}")
         # Average over a word's senses; a sense voted "None" dilutes the association.
         self.words = {w: [x / senses[w] for x in v] for w, v in votes.items() if sum(v) > 0}
+        self.stems = {}
+        if finnish:
+            self._add_finnish(finnish if isinstance(finnish, Path) else EMOLEX)
+
+    def _add_finnish(self, emolex: Path):
+        """Finnish words take the colours of the English words NRC translated them from.
+
+        Finnish inflects heavily (sota, sodan, sodassa), so besides exact words a stem (the
+        word without its last letter, for words of 5+ letters) is matched by prefix.
+        """
+        if not emolex.exists():
+            return
+        with zipfile.ZipFile(emolex) as z:
+            name = next((n for n in z.namelist() if n.endswith("Finnish-NRC-EmoLex.txt")), None)
+            if not name:
+                return
+            for line in z.read(name).decode("utf-8", "replace").splitlines()[1:]:
+                cols = line.split("\t")
+                english, finnish = cols[0].strip().lower(), cols[-1].strip().lower()
+                dist = self.words.get(english)
+                if not dist or not finnish or " " in finnish or finnish == english:
+                    continue
+                self.words.setdefault(finnish, dist)
+                if len(finnish) >= 5:
+                    self.stems.setdefault(finnish[:-1], dist)
+
+    def _lookup(self, word: str):
+        dist = self.words.get(word)
+        if dist or not self.stems:
+            return dist
+        for cut in range(len(word) - 1, 3, -1):  # longest known stem that starts the word
+            dist = self.stems.get(word[:cut])
+            if dist:
+                return dist
+        return None
 
     def target(self, text: str):
         """Colour distribution for a text from its words, or None if no word has a colour."""
         acc = [0.0] * len(COLOURS)
-        for w in re.findall(r"[a-z']+", text.lower()):
-            dist = self.words.get(w)
+        for w in _WORD.findall(text.lower()):
+            dist = self._lookup(w)
             if dist:
                 acc = [a + d for a, d in zip(acc, dist)]
         s = sum(acc)
@@ -118,16 +158,62 @@ def load_books() -> list:
             for p in sorted((LIB / "books").glob("*.txt"))]
 
 
-def build_datasets(lex: ColourLexicon, limit: int | None = None):
-    """Train and validation items: {"text", "y" (9 labels), "src", "col" (11 colours or None)}.
+def neutral_prose(per_source: int, seed: int = 0) -> list:
+    """Encyclopedia and book openings labelled neutral: the model's counterweight to the
+    emotional dialogue (subtitles, comments, tweets) the labelled datasets consist of.
 
-    `limit` keeps an evenly spread subset of each split, for quick test runs.
+    Reads digested Units from unit_library/ (Simple English and Finnish Wikipedia, the
+    English and Finnish books); missing ones are skipped. Each item is one paragraph
+    opening of at most one window (125 characters).
+    """
+    import random
+
+    from .. import paths
+    from ..corpus.reading import iter_articles
+    from ..corpus.text import openings
+    from .config import WINDOW
+
+    rng = random.Random(seed)
+    rows = []
+    units = paths.units_dir()
+    for name, lang in (("simplewiki", "en"), ("fiwiki", "fi")):
+        unit = units / "wikipedia" / f"{name}.unit"
+        if not unit.exists():
+            continue
+        count = sum(1 for _ in open(unit.with_suffix(".index.jsonl"), encoding="utf-8"))
+        wanted = set(rng.sample(range(count), min(per_source, count)))
+        for _, text in iter_articles(unit, wanted):
+            body = text.partition("\n\n")[2]
+            first = openings(body, 1, WINDOW)
+            if first:
+                rows.append((first[0], labels_vector(["neutral"]), f"wiki-{lang}"))
+    from ..unit import Unit
+    books = sorted((units / "books").glob("*.unit"))
+    per_book = max(1, per_source // 4 // max(1, len(books)))
+    for path in books:
+        lang = "fi" if path.stem.endswith("_fi") else "en"
+        for t in openings(Unit.load(path, verify=False).text, per_book * 8, WINDOW)[::8]:
+            rows.append((t, labels_vector(["neutral"]), f"books-{lang}"))
+    return rows
+
+
+def language_of(src: str) -> str:
+    return "fi" if src.endswith("-fi") or src.endswith("_fi") else "en"
+
+
+def build_datasets(lex: ColourLexicon, limit: int | None = None, neutral_per_source: int = 0,
+                   balance: bool = False):
+    """Train and validation items: {"text", "y" (9 labels), "src", "lang", "col" (11 colours or None)}.
+
+    neutral_per_source: add that many neutral prose openings per Wikipedia (see neutral_prose).
+    balance:            repeat Finnish training items until they roughly match English.
+    limit:              keep an evenly spread subset of each split, for quick test runs.
     """
     train, val = [], []
 
     def add(rows, dest=None):
         for text, y, src in rows:
-            item = {"text": text, "y": y, "src": src}
+            item = {"text": text, "y": y, "src": src, "lang": language_of(src)}
             (dest if dest is not None else (val if held_out(text) else train)).append(item)
 
     add(load_xed())
@@ -135,9 +221,17 @@ def build_datasets(lex: ColourLexicon, limit: int | None = None):
     add(load_goemotions("validation"), val)
     add(load_dair("train"), train)
     add(load_dair("validation"), val)
+    if neutral_per_source:
+        add(neutral_prose(neutral_per_source))
     if limit:
         train = train[::max(1, len(train) // limit)][:limit]
         val = val[::max(1, len(val) // max(1, limit // 5))][:max(1, limit // 5)]
     for item in train + val:  # after the limit: colour targets only for what is kept
         item["col"] = lex.target(item["text"])
+    if balance:
+        fi = [it for it in train if it["lang"] == "fi"]
+        en = len(train) - len(fi)
+        if fi and en > len(fi):
+            repeat = min(3, round(en / len(fi)))
+            train += fi * (repeat - 1)
     return train, val

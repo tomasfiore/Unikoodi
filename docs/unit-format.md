@@ -23,6 +23,24 @@ children and every leaf list holds five characters.
 
 Units are immutable; every operation returns a new Unit.
 
+## Typed cells
+
+A leaf cell is one character, and characters from Unicode's Private Use Area (never used
+by ordinary text) store typed values, so a Unit can mix text and values:
+
+| value | characters | read back as |
+|---|---|---|
+| integer 0 … 5 | U+E000 … U+E005 | `int` |
+| `False` / `True` | U+E010 / U+E011 | `bool` |
+| unorm 0.0 … 1.0 | U+E100 … U+E1FF (256 levels, `k / 255`) | `float` |
+| empty | U+E0FF | `None` |
+| anything else | itself | `str` |
+
+Padding past the end of the text also reads as `None`. `Unit.from_values`, `values`,
+`value(path)`, `with_value`, `nested_values`, `map_values` and `kinds` work with values;
+`unikoodi.cells.encode` / `decode` convert single cells. All structural operations and
+the file format are unchanged, because typed cells are ordinary characters.
+
 ## Pictures
 
 `Unit.from_image` fits a picture into `5**m × 5**m` pixels (one character each) and

@@ -217,7 +217,12 @@ def evaluate(model, val, vocab, thresholds=None):
     report = {"macro_f1": macro_f1(probs, Y, thr)}
     for src in sorted({it["src"] for it in val}):
         idx = torch.tensor([i for i, it in enumerate(val) if it["src"] == src])
-        report[f"f1_{src}"] = macro_f1(probs[idx], Y[idx], thr)
+        if Y[idx, :len(EMOTIONS)].sum() > 0:  # neutral-only sources have no emotion F1
+            report[f"f1_{src}"] = macro_f1(probs[idx], Y[idx], thr)
+    neutral = [i for i, it in enumerate(val) if it["y"][LABELS.index("neutral")] and sum(it["y"]) == 1]
+    if neutral:  # how often plain neutral text is mistaken for an emotion
+        idx = torch.tensor(neutral)
+        report["false_emotion_on_neutral"] = (probs[idx, :len(EMOTIONS)] >= 0.5).any(-1).float().mean().item()
     with_col = [i for i, it in enumerate(val) if it["col"] is not None]
     if with_col:
         idx = torch.tensor(with_col)
@@ -386,7 +391,8 @@ def _model_from(point: dict):
 
 def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3, rl_steps: int = 1000,
         dim: int = 192, layers: int = 4, heads: int = 4, threads: int = 0, seed: int = 0,
-        limit: int | None = None, resume: bool = False):
+        limit: int | None = None, resume: bool = False, neutral_per_source: int = 6000,
+        balance: bool = True):
     """Train from `start` ("pretrain", "sft" or "rl") to the final checkpoint.
 
     Later stages reuse the checkpoint the previous stage saved in MODEL_DIR.
@@ -395,7 +401,7 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
     """
     settings = dict(start=start, pretrain_steps=pretrain_steps, sft_epochs=sft_epochs,
                     rl_steps=rl_steps, dim=dim, layers=layers, heads=heads, threads=threads,
-                    seed=seed, limit=limit)
+                    seed=seed, limit=limit, neutral_per_source=neutral_per_source, balance=balance)
     point = None
     if resume:
         if not RESUME.exists():
@@ -409,7 +415,7 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
     torch.set_num_threads(s["threads"] or os.cpu_count())
     lex = ColourLexicon()
     print(f"colour lexicon: {len(lex.words)} words with a colour")
-    train, val = build_datasets(lex, s["limit"])
+    train, val = build_datasets(lex, s["limit"], s.get("neutral_per_source", 0), s.get("balance", False))
     print(f"data: {len(train)} train, {len(val)} val; "
           f"{sum(it['col'] is not None for it in train)} train texts have lexicon colours")
 

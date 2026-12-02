@@ -58,6 +58,20 @@ u.find("war")                  # paths where "war" starts
 u.digest()                     # stable SHA-256
 ```
 
+### Typed cells
+
+Leaf cells can also hold an **integer 0–5**, a **boolean**, a **unorm** (0.0–1.0 in 256
+steps) or **nothing**, each stored as one Private Use Area character, so text and values mix
+freely and every Unit operation still applies:
+
+```python
+u = Unit.from_values([3, True, 0.5, "a", None])
+u.values()[:5]               # [3, True, 0.50196…, 'a', None]  (padding reads as None)
+u.value((0,)); u.with_value((1,), False); u.nested_values()
+u.map_values(lambda v: min(5, v + 1) if type(v) is int else v)
+u.kinds()                    # {'int': 1, 'bool': 1, 'unorm': 1, 'char': 1, 'empty': 1}
+```
+
 ### `.unit` files
 
 ```python

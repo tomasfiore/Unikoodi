@@ -37,8 +37,8 @@ dev = ["unikoodi[all]", "ruff>=0.6", "build>=1.2"]
 unikoodi = "unikoodi.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/OWNER/unikoodi"
-Issues = "https://github.com/OWNER/unikoodi/issues"
+Homepage = "https://github.com/tomasfiore/Unikoodi"
+Issues = "https://github.com/tomasfiore/Unikoodi/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
