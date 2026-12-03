@@ -7,7 +7,18 @@ import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .config import COLOUR_NAMES, COLOURS, DAIR_NAMES, DAIR_TO_PLUTCHIK, EMOTIONS, GO_NAMES, GO_TO_PLUTCHIK, LABELS, LIB
+from .config import (
+    COLOUR_NAMES,
+    COLOURS,
+    DAIR_NAMES,
+    DAIR_TO_PLUTCHIK,
+    EMOTIONS,
+    GO_NAMES,
+    GO_TO_PLUTCHIK,
+    LABELS,
+    LIB,
+    LICENCE_SOURCES,
+)
 
 
 def labels_vector(names) -> list:
@@ -56,6 +67,26 @@ def load_goemotions(split: str) -> list:
         if len(names) > 1:
             names.discard("neutral")
         out.append((r["text"], labels_vector(names), "goemotions"))
+    return out
+
+
+BRIGHTER_EMOTIONS = ("anger", "fear", "joy", "sadness", "surprise")  # English: disgust not annotated
+
+
+def load_brighter() -> list:
+    """BRIGHTER (SemEval-2025 Task 11) English: multi-label anger, fear, joy, sadness, surprise.
+
+    Rows are (text, y, src, mask): the mask marks the labels BRIGHTER annotates, so disgust,
+    trust, anticipation and neutral (a text without the five may still show trust) are left
+    out of the loss and the metrics instead of being taught as absent.
+    """
+    mask = labels_vector(BRIGHTER_EMOTIONS)
+    out = []
+    for split in ("train", "dev", "test"):
+        for r in _parquet(LIB / "emotion" / "brighter" / "eng" / f"{split}.parquet"):
+            text = (r["text"] or "").strip()
+            if len(text) >= 2:
+                out.append((text, labels_vector([e for e in BRIGHTER_EMOTIONS if r[e]]), "brighter-en", mask))
     return out
 
 
@@ -296,7 +327,8 @@ def language_of(src: str) -> str:
 
 def build_datasets(lex: ColourLexicon | None, limit: int | None = None, neutral_per_source: int = 0,
                    balance: bool = False, licence: str = "research", neutral_sentences_per_source: int = 0):
-    """Train and validation items: {"text", "y" (9 labels), "src", "lang", "col" (11 colours or None)}.
+    """Train and validation items: {"text", "y" (9 labels), "src", "lang", "col" (11 colours or None),
+    "m" (9 label weights: 0 for labels the source does not annotate)}.
 
     lex:                word-colour lexicon for colour targets; None = colours from the emotion
                         labels (EMOTION_SLOTS), as "commercial" training does.
@@ -311,12 +343,16 @@ def build_datasets(lex: ColourLexicon | None, limit: int | None = None, neutral_
     """
     train, val = [], []
 
+    every = [1.0] * len(LABELS)
+
     def add(rows, dest=None):
-        for text, y, src in rows:
-            item = {"text": text, "y": y, "src": src, "lang": language_of(src)}
+        for text, y, src, *mask in rows:
+            item = {"text": text, "y": y, "src": src, "lang": language_of(src), "m": mask[0] if mask else every}
             (dest if dest is not None else (val if held_out(text) else train)).append(item)
 
     add(load_xed())
+    if "brighter" in LICENCE_SOURCES[licence]:
+        add(load_brighter())
     add(load_goemotions("train"), train)
     add(load_goemotions("validation"), val)
     if licence == "research":

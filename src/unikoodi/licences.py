@@ -38,6 +38,11 @@ SOURCES = {
         "Öhman, Pàmies, Kajava, Tiedemann (2020), XED: A Multilingual Dataset for Sentiment "
         "Analysis and Emotion Detection. COLING 2020.",
         "https://github.com/Helsinki-NLP/XED", "attribution"),
+    "brighter": Source(
+        "BRIGHTER (SemEval-2025 Task 11), English", "CC-BY-4.0", True,
+        "Muhammad et al. (2025), BRIGHTER: BRIdging the Gap in Human-Annotated Textual Emotion "
+        "Recognition Datasets for 28 Languages. ACL 2025.",
+        "https://huggingface.co/datasets/brighter-dataset/BRIGHTER-emotion-categories", "attribution"),
     "gutenberg": Source(
         "Project Gutenberg (public-domain texts)", "Public domain (US)", True,
         "Texts from Project Gutenberg, https://www.gutenberg.org",

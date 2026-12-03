@@ -67,6 +67,9 @@ get "$HF/dair-ai/emotion/resolve/main/README.md" "$E/dair_emotion/README.md"
 for f in AnnotatedData/en-annotated.tsv AnnotatedData/fi-annotated.tsv AnnotatedData/neu_en.txt AnnotatedData/neu_fi.txt README.md; do
   get "https://raw.githubusercontent.com/Helsinki-NLP/XED/master/$f" "$E/xed/$(basename "$f")"
 done
+B="$HF/brighter-dataset/BRIGHTER-emotion-categories/resolve/main"
+for s in train dev test; do get "$B/eng/$s-00000-of-00001.parquet" "$E/brighter/eng/$s.parquet"; done
+get "$B/README.md" "$E/brighter/README.md"
 get https://saifmohammad.com/WebDocs/Lexicons/NRC-Emotion-Lexicon.zip      "$E/nrc/NRC-Emotion-Lexicon.zip"
 get https://saifmohammad.com/Lexicons/NRC-Colour-Lexicon-v0.92.zip         "$E/nrc/NRC-Colour-Lexicon-v0.92.zip"
 get https://saifmohammad.com/WebDocs/NRC-Hashtag-Emotion-Lexicon-v0.2.zip  "$E/nrc/NRC-Hashtag-Emotion-Lexicon-v0.2.zip"

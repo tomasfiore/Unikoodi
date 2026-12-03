@@ -15,6 +15,11 @@ attributions:
     Öhman, Pàmies, Kajava, Tiedemann (2020). XED: A Multilingual Dataset for Sentiment
     Analysis and Emotion Detection. COLING 2020. https://github.com/Helsinki-NLP/XED
 
+  BRIGHTER (English part) — Creative Commons Attribution 4.0 International (CC BY 4.0)
+    Muhammad et al. (2025). BRIGHTER: BRIdging the Gap in Human-Annotated Textual Emotion
+    Recognition Datasets for 28 Languages. ACL 2025.
+    https://huggingface.co/datasets/brighter-dataset/BRIGHTER-emotion-categories
+
   Wikipedia — Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0)
     Text from Wikipedia (Simple English and Finnish editions), https://dumps.wikimedia.org.
     Redistributing Wikipedia text, including digested .unit files, requires attribution

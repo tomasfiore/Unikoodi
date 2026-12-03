@@ -174,3 +174,28 @@ class BalanceTests(unittest.TestCase):
         self.assertEqual(sum(it["text"] == "neutral" for it in fi), 90)  # 45 x language ratio 2
         self.assertEqual(joy, 25)                                         # 5 x cap
         self.assertGreater(joy / len(fi), 5 / 50)
+
+
+class LabelMaskTests(unittest.TestCase):
+    def test_unannotated_labels_are_ignored(self):
+        import torch
+
+        from unikoodi.emotion.config import EMOTIONS
+        from unikoodi.emotion.train import label_mask, macro_f1
+
+        n = len(LABELS)
+        trust = LABELS.index("trust")
+        full, partial = [1.0] * n, [1.0 if k != trust else 0.0 for k in range(n)]
+        items = [{"y": [0.0] * n, "m": partial}, {"y": [0.0] * n}]
+        M = label_mask(items)
+        self.assertEqual(M[0].tolist(), partial)
+        self.assertEqual(M[1].tolist(), full)                          # no mask: every label known
+        Y = torch.zeros(2, n)
+        Y[1, trust] = 1                                               # the second item shows trust
+        probs = torch.zeros(2, n)
+        probs[:, trust] = 1                     # trust predicted on both, the first not annotated
+        thr = [0.5] * n
+        one = 1 / len(EMOTIONS)                                       # one emotion scored perfectly
+        self.assertAlmostEqual(macro_f1(probs, Y, thr, M), one)       # no false alarm counted
+        self.assertAlmostEqual(macro_f1(probs, Y, thr), one * 2 / 3)  # unmasked: the first is one
+        self.assertEqual(len(EMOTIONS), 8)

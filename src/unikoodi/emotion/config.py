@@ -65,8 +65,9 @@ def palette(licence_mode: str | None = "commercial") -> list:
 
 # Data sources per licence mode (see unikoodi.licences).
 LICENCE_SOURCES = {
-    "commercial": ["goemotions", "xed", "gutenberg", "wikipedia"],
-    "research": ["goemotions", "xed", "gutenberg", "wikipedia", "dair-emotion", "nrc-colour", "nrc-emotion"],
+    "commercial": ["goemotions", "xed", "brighter", "gutenberg", "wikipedia"],
+    "research": ["goemotions", "xed", "brighter", "gutenberg", "wikipedia", "dair-emotion", "nrc-colour",
+                 "nrc-emotion"],
 }
 
 # GoEmotions' 28 labels mapped onto Plutchik's wheel.

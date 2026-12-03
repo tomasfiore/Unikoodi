@@ -172,7 +172,12 @@ def make_batch(items, idx, vocab):
     y = torch.tensor([it["y"] for it in chunk])
     col = torch.tensor([it["col"] or [0.0] * len(COLOURS) for it in chunk])
     has_col = torch.tensor([it["col"] is not None for it in chunk])
-    return ids, y, col, has_col
+    return ids, y, col, has_col, label_mask(chunk)
+
+
+def label_mask(items) -> torch.Tensor:
+    """1 where an item's source annotates the label, 0 where the label is unknown."""
+    return torch.tensor([it.get("m") or [1.0] * len(LABELS) for it in items])
 
 
 def batches(items, vocab, batch, shuffle, with_index=False):
@@ -191,7 +196,7 @@ def predict(model, items, vocab, batch: int = 256):
     model.eval()
     E = torch.zeros(len(items), len(LABELS))
     C = torch.zeros(len(items), len(COLOURS))
-    for ids, _, _, _, idx in batches(items, vocab, batch, False, with_index=True):
+    for ids, _, _, _, _, idx in batches(items, vocab, batch, False, with_index=True):
         e, c = model(ids)
         E[idx] = e.sigmoid()
         C[idx] = c.softmax(-1)
@@ -203,26 +208,34 @@ def _f1(pred, gold) -> float:
     return 2 * tp / max(1, 2 * tp + (pred & ~gold).sum().item() + (~pred & gold).sum().item())
 
 
-def macro_f1(probs, Y, thresholds) -> float:
-    """Mean F1 over the 8 emotions (neutral excluded)."""
-    return sum(_f1(probs[:, k] >= thresholds[k], Y[:, k] > 0) for k in range(len(EMOTIONS))) / len(EMOTIONS)
+def macro_f1(probs, Y, thresholds, M=None) -> float:
+    """Mean F1 over the 8 emotions (neutral excluded), each over the items that annotate it
+    (M: label mask); emotions no item annotates are left out of the mean."""
+    scores = []
+    for k in range(len(EMOTIONS)):
+        rows = slice(None) if M is None else M[:, k] > 0
+        if M is None or rows.any():
+            scores.append(_f1(probs[rows, k] >= thresholds[k], Y[rows, k] > 0))
+    return sum(scores) / max(1, len(scores))
 
 
-def tune_thresholds(probs, Y) -> list:
+def tune_thresholds(probs, Y, M=None) -> list:
     """Per-label detection threshold that maximises that label's F1 on validation data."""
     grid = [x / 20 for x in range(1, 20)]
-    return [max(grid, key=lambda t: _f1(probs[:, k] >= t, Y[:, k] > 0)) for k in range(len(LABELS))]
+    known = [slice(None) if M is None or not (M[:, k] > 0).any() else M[:, k] > 0 for k in range(len(LABELS))]
+    return [max(grid, key=lambda t: _f1(probs[known[k], k] >= t, Y[known[k], k] > 0)) for k in range(len(LABELS))]
 
 
 def evaluate(model, val, vocab, thresholds=None):
     probs, cols = predict(model, val, vocab)
     Y = torch.tensor([it["y"] for it in val])
+    M = label_mask(val)
     thr = thresholds or [0.5] * len(LABELS)
-    report = {"macro_f1": macro_f1(probs, Y, thr)}
+    report = {"macro_f1": macro_f1(probs, Y, thr, M)}
     for src in sorted({it["src"] for it in val}):
         idx = torch.tensor([i for i, it in enumerate(val) if it["src"] == src])
         if Y[idx, :len(EMOTIONS)].sum() > 0:  # neutral-only sources have no emotion F1
-            report[f"f1_{src}"] = macro_f1(probs[idx], Y[idx], thr)
+            report[f"f1_{src}"] = macro_f1(probs[idx], Y[idx], thr, M[idx])
     neutral = [i for i, it in enumerate(val) if it["y"][LABELS.index("neutral")] and sum(it["y"]) == 1]
     if neutral:  # how often plain neutral text is mistaken for an emotion
         idx = torch.tensor(neutral)
@@ -237,7 +250,7 @@ def evaluate(model, val, vocab, thresholds=None):
         idx = torch.tensor(with_col)
         target = torch.tensor([val[i]["col"] for i in with_col]).argmax(-1)
         report["colour_top1"] = (cols[idx].argmax(-1) == target).float().mean().item()
-    return report, probs, Y
+    return report, probs, Y, M
 
 
 # ---------------------------------------------------------------------------
@@ -284,9 +297,9 @@ def sft(model, vocab, train, val, epochs: int, batch: int = 64, lr: float = 3e-4
     """
     print(f"[sft] {len(train)} train / {len(val)} val examples, {epochs} epochs"
           + (f", resuming after step {state['step']}" if state else ""))
-    Y = torch.tensor([it["y"] for it in train])
-    pos = Y.sum(0).clamp(min=1)
-    pos_weight = ((len(train) - pos) / pos).sqrt().clamp(1, 10)
+    Y, M = torch.tensor([it["y"] for it in train]), label_mask(train)
+    pos = (Y * M).sum(0).clamp(min=1)
+    pos_weight = ((M.sum(0) - pos) / pos).clamp(min=0).sqrt().clamp(1, 10)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
     per_epoch = math.ceil(len(train) / batch)
     total = epochs * per_epoch
@@ -302,9 +315,10 @@ def sft(model, vocab, train, val, epochs: int, batch: int = 64, lr: float = 3e-4
             plan, first = plan_batches(train, batch, True), 0
         model.train()
         for b in range(first, len(plan)):
-            ids, y, col, has_col = make_batch(train, plan[b], vocab)
+            ids, y, col, has_col, m = make_batch(train, plan[b], vocab)
             emo, c = model(ids)
-            loss = F.binary_cross_entropy_with_logits(emo, y, pos_weight=pos_weight)
+            bce = F.binary_cross_entropy_with_logits(emo, y, pos_weight=pos_weight, reduction="none")
+            loss = (bce * m).sum() / m.sum().clamp(min=1)          # unknown labels: no loss
             if has_col.any():
                 loss = loss + (-(col[has_col] * c[has_col].log_softmax(-1)).sum(-1)).mean()
             _optimise(opt, model, loss, _lr(step, total, lr))
@@ -313,7 +327,7 @@ def sft(model, vocab, train, val, epochs: int, batch: int = 64, lr: float = 3e-4
             if checkpoint and step % resume_every == 0 and b + 1 < len(plan):
                 checkpoint(resume_point("sft", step, model, opt, epoch=ep, index=b + 1, plan=plan,
                                         best=best, best_state=best_state))
-        report, _, _ = evaluate(model, val, vocab)
+        report, *_ = evaluate(model, val, vocab)
         progress.validation(step, report)
         if report["macro_f1"] > best:
             best, best_state = report["macro_f1"], copy.deepcopy(model.state_dict())
@@ -348,18 +362,18 @@ def rl(model, vocab, train, val, steps: int, batch: int = 64, lr: float = 2e-5,
         _restore(state, model, opt)
         start, best_f1, best_state = state["step"] + 1, state["best_f1"], state["best_state"]
     else:
-        report, _, _ = evaluate(model, val, vocab)
+        report, *_ = evaluate(model, val, vocab)
         progress.validation(0, report)
         start, best_f1, best_state = 0, report["macro_f1"], copy.deepcopy(model.state_dict())
     stream = endless_batches(train, vocab, batch)
     for step in range(start, steps):
-        ids, y, col, has_col = next(stream)
+        ids, y, col, has_col, m = next(stream)
         model.train()
         emo, c = model(ids)
         probs = emo.sigmoid()
         act = torch.bernoulli(probs.detach())
-        logp_e = (act * F.logsigmoid(emo) + (1 - act) * F.logsigmoid(-emo)).sum(-1)
-        r_e = 2 * (act * y).sum(-1) / (act.sum(-1) + y.sum(-1)).clamp(min=1)
+        logp_e = ((act * F.logsigmoid(emo) + (1 - act) * F.logsigmoid(-emo)) * m).sum(-1)
+        r_e = 2 * (act * y * m).sum(-1) / ((act * m).sum(-1) + (y * m).sum(-1)).clamp(min=1)
         dist = torch.distributions.Categorical(logits=c)
         pick = dist.sample()
         r_c = col.gather(1, pick[:, None]).squeeze(1)
@@ -376,7 +390,7 @@ def rl(model, vocab, train, val, steps: int, batch: int = 64, lr: float = 2e-5,
                       reward_colour=r_c[has_col].mean().item() if has_col.any() else None,
                       kl=kl.mean().item())
         if (step + 1) % eval_every == 0 or step == steps - 1:
-            report, _, _ = evaluate(model, val, vocab)
+            report, *_ = evaluate(model, val, vocab)
             progress.validation(step + 1, report)
             if report["macro_f1"] > best_f1:
                 best_f1, best_state = report["macro_f1"], copy.deepcopy(model.state_dict())
@@ -479,9 +493,9 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
     if s["rl_steps"]:
         rl(model, vocab, train, val, s["rl_steps"], state=resume_at("rl"), checkpoint=checkpoint)
 
-    report, probs, Y = evaluate(model, val, vocab)
-    thr = tune_thresholds(probs, Y)
-    tuned = macro_f1(probs, Y, thr)
+    report, probs, Y, M = evaluate(model, val, vocab)
+    thr = tune_thresholds(probs, Y, M)
+    tuned = macro_f1(probs, Y, thr, M)
     print(f"final val {json.dumps(_rounded(report, 3))}; macro_f1 with tuned thresholds {tuned:.3f}")
     save(model, vocab, FINAL, thr, {"stage": "final", "val": report, "val_tuned_f1": tuned,
                                     "settings": settings, **terms})
