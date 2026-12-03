@@ -226,7 +226,12 @@ def evaluate(model, val, vocab, thresholds=None):
     neutral = [i for i, it in enumerate(val) if it["y"][LABELS.index("neutral")] and sum(it["y"]) == 1]
     if neutral:  # how often plain neutral text is mistaken for an emotion
         idx = torch.tensor(neutral)
-        report["false_emotion_on_neutral"] = (probs[idx, :len(EMOTIONS)] >= 0.5).any(-1).float().mean().item()
+        false = (probs[idx, :len(EMOTIONS)] >= 0.5).any(-1).float()
+        report["false_emotion_on_neutral"] = false.mean().item()
+        for lang in ("en", "fi"):  # the same per language: the bias the colours must not have
+            mine = torch.tensor([val[i]["lang"] == lang for i in neutral])
+            if mine.any():
+                report[f"false_emotion_on_neutral_{lang}"] = false[mine].mean().item()
     with_col = [i for i, it in enumerate(val) if it["col"] is not None]
     if with_col:
         idx = torch.tensor(with_col)
@@ -396,7 +401,7 @@ def _model_from(point: dict):
 def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3, rl_steps: int = 1000,
         dim: int = 192, layers: int = 4, heads: int = 4, threads: int = 0, seed: int = 0,
         limit: int | None = None, resume: bool = False, neutral_per_source: int = 6000,
-        balance: bool = True, licence: str = "commercial"):
+        balance: bool = True, licence: str = "commercial", neutral_sentences: int = 8000):
     """Train from `start` ("pretrain", "sft" or "rl") to the final checkpoint.
 
     Later stages reuse the checkpoint the previous stage saved in MODEL_DIR.
@@ -409,7 +414,7 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
     settings = dict(start=start, pretrain_steps=pretrain_steps, sft_epochs=sft_epochs,
                     rl_steps=rl_steps, dim=dim, layers=layers, heads=heads, threads=threads,
                     seed=seed, limit=limit, neutral_per_source=neutral_per_source, balance=balance,
-                    licence=licence)
+                    licence=licence, neutral_sentences=neutral_sentences)
     point = None
     if resume:
         if not RESUME.exists():
@@ -427,7 +432,8 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
     print(f"licence mode {mode}: {', '.join(sources)} -> commercial use "
           f"{'allowed' if terms['commercial_use'] else 'NOT allowed'}")
     lex = ColourLexicon() if mode == "research" else None
-    train, val = build_datasets(lex, s["limit"], s.get("neutral_per_source", 0), s.get("balance", False), mode)
+    train, val = build_datasets(lex, s["limit"], s.get("neutral_per_source", 0), s.get("balance", False), mode,
+                                s.get("neutral_sentences", 0))
     print(f"data: {len(train)} train, {len(val)} val; "
           f"{sum(it['col'] is not None for it in train)} train texts have colour targets")
     books = lambda: load_books(public_domain_only=mode == "commercial")  # noqa: E731

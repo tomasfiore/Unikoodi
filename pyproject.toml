@@ -30,6 +30,7 @@ image = ["pillow>=10"]
 corpus = ["mwparserfromhell>=0.6", "pyarrow>=14"]
 emotion = ["torch>=2.2", "pyarrow>=14"]
 viewer = ["unikoodi[emotion,image]"]
+games = ["pygame-ce>=2.4", "numpy>=1.24"]  # examples/: numpy draws the fields, pygame the window
 all = ["unikoodi[image,corpus,emotion,viewer]"]
 dev = ["unikoodi[all]", "ruff>=0.6", "build>=1.2"]
 

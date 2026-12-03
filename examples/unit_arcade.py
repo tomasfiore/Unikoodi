@@ -1,0 +1,386 @@
+"""Unit Arcade: a graphical window for Unit Rally and Unit Breaker.
+
+The games are unchanged: their rules and their draw functions are the ones the terminal
+versions use. This module only swaps the curses screen for a pygame one (``PygameScreen``)
+with the same drawing calls, which paints the field Unit's cells instead of a 25 x 25
+summary, and it reads held keys directly, so two players can hold their keys at once.
+
+    pip install pygame-ce                      # or: pip install pygame
+    python examples/unit_arcade.py             # choose a game
+    python examples/unit_arcade.py rally       # or start one directly
+    python examples/unit_arcade.py breaker
+
+Every frame is a depth-10 field Unit of 3125 x 3125 cells. The window shows it one level up,
+625 x 625 (every fifth cell each way: the Unit's last level dropped); Z turns on a lens that
+shows the cells under the mouse at full resolution. Faint lines mark the field's 5 x 5
+top-level branches.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+
+import numpy as np
+import pygame
+import unit_breaker
+import unit_chess
+import unit_rally
+from unitgame import FINE, GLYPHS, SIDE, WIDTH, field_cells, field_view, load_records
+
+COLS, ROWS = 80, 28                       # the terminal grid the games lay themselves out on
+LENS = 250                                # the zoom lens: cells shown at full resolution
+BACKGROUND, FIELD = (9, 12, 22), (14, 19, 34)
+GRID = (24, 32, 54)
+PALETTE = {None: (200, 208, 226), "white": (236, 240, 250), "red": (238, 84, 84), "green": (92, 214, 124),
+           "yellow": (250, 206, 72), "blue": (86, 112, 196), "magenta": (214, 104, 226), "cyan": (72, 204, 228)}
+HELD = {pygame.K_w: ord("w"), pygame.K_s: ord("s"), pygame.K_a: ord("a"), pygame.K_d: ord("d"),
+        pygame.K_UP: 259, pygame.K_DOWN: 258, pygame.K_LEFT: 260, pygame.K_RIGHT: 261}
+SPECIAL = {pygame.K_UP: 259, pygame.K_DOWN: 258, pygame.K_LEFT: 260, pygame.K_RIGHT: 261,
+           pygame.K_RETURN: 10, pygame.K_KP_ENTER: 10, pygame.K_ESCAPE: 27,
+           pygame.K_KP_PLUS: ord("+"), pygame.K_KP_MINUS: ord("-")}
+GAMES = {  # module, new game, two lines for the chooser, whether held keys repeat every frame
+    "rally": (unit_rally, lambda: (unit_rally.new_match(0, 3, screen=unit_rally.TITLE), load_records()),
+              "two paddles, first to 5", "1 player vs the computer, or 2 players", True),
+    "breaker": (unit_breaker, lambda: unit_breaker.new_game(load_records(), True, screen=unit_breaker.TITLE),
+                "a slate and a wall of blocks", "five levels, five lives at most", True),
+    "chess": (unit_chess, lambda: unit_chess.new_game(load_records()),
+              "every position a 125-cell Unit", "5 levels, Paul Morphy, master games", False),
+}
+
+
+def shade(rgb, bold=False, dim=False, alpha=None):
+    r, g, b = rgb
+    if bold:
+        r, g, b = (min(255, int(c * 1.12 + 12)) for c in (r, g, b))
+    if dim:
+        r, g, b = (int(c * 0.55) for c in (r, g, b))
+    return (r, g, b) if alpha is None else (r, g, b, alpha)
+
+
+class PygameScreen:
+    """The drawing calls of unitgame.Screen, on a pygame surface."""
+
+    def __init__(self, surface, cw: int, ch: int, font_path: str | None):
+        self.surface, self.cw, self.ch = surface, cw, ch
+        self.font = pygame.font.Font(font_path, int(ch * 0.78))
+        self.bold = pygame.font.Font(font_path, int(ch * 0.78))
+        self.bold.set_bold(True)
+        self.cache = {}
+        self.zoom, self.grid, self.last = False, None, None
+        self.board_at, self.piece_font, self.label_font = None, None, None
+
+    # --- text -------------------------------------------------------------
+    def _text(self, text, colour, bold, dim):
+        key = (text, colour, bold, dim)
+        if key not in self.cache:
+            font = self.bold if bold else self.font
+            self.cache[key] = font.render(text, True, shade(PALETTE.get(colour, PALETTE[None]), bold, dim))
+            if len(self.cache) > 4000:
+                self.cache.clear()
+        return self.cache[key]
+
+    def put(self, y, x, text, colour=None, bold=False, dim=False):
+        if text.strip():
+            at = (int(x * self.cw), int(y * self.ch + self.ch * 0.08))
+            self.surface.blit(self._text(text, colour, bold, dim), at)
+
+    def centre(self, y, text, colour=None, bold=False):
+        surf = self._text(text, colour, bold, False)
+        self.surface.blit(surf, ((WIDTH * self.cw - surf.get_width()) // 2, y * self.ch))
+
+    # --- the field ----------------------------------------------------------
+    def field(self, field, style, floor=True, top=0, border="blue", colours=None, terminal=None):
+        """Draw the field Unit's cells: its 625 x 625 view (one level up from the 3125 x 3125
+        cells) through a colour table, plus a lens at full resolution while Z is on."""
+        side = SIDE * self.ch                                    # 625 pixels at the default size
+        area = pygame.Rect(self.cw, (top + 1) * self.ch, side, side)
+        lut = np.empty((256, 3), np.uint8)
+        lut[:] = FIELD
+        for char, (name, bold, dim) in (colours or {}).items():
+            lut[ord(char)] = shade(PALETTE[name], bold, dim)
+        view = field_view(field, 4)                              # 625 x 625 character codes
+        rgb = lut[view]
+        rgb[(view == ord(" ")) & self._grid(view.shape[0])] = GRID   # the Unit's 5 x 5 branches
+        picture = pygame.surfarray.make_surface(rgb.swapaxes(0, 1))
+        if picture.get_width() != side:
+            picture = pygame.transform.scale(picture, (side, side))
+        self.surface.blit(picture, area.topleft)
+        edge = shade(PALETTE[border], border != "blue")
+        width = 2 if border == "blue" else 4
+        pygame.draw.rect(self.surface, edge, area.inflate(6, 6), width, border_radius=6)
+        if not floor:                                            # an open floor: a dashed red line
+            pygame.draw.line(self.surface, BACKGROUND, (area.left - 3, area.bottom + 2),
+                             (area.right + 2, area.bottom + 2), width + 1)
+            for k in range(0, area.width, 12):
+                pygame.draw.line(self.surface, PALETTE["red"] if border == "blue" else edge,
+                                 (area.left + k, area.bottom + 2), (area.left + k + 6, area.bottom + 2), width)
+        self.last = (field, area, lut)                           # for the lens, drawn over everything
+
+    def _grid(self, n: int) -> np.ndarray:
+        if self.grid is None or self.grid.shape[0] != n:
+            lines = np.zeros(n, bool)
+            lines[:: n // 5] = True
+            self.grid = lines[:, None] | lines[None, :]
+        return self.grid
+
+    def lens(self):
+        """LENS x LENS cells around the mouse at full resolution: one cell per pixel."""
+        if not (self.zoom and self.last):
+            return
+        field, area, lut = self.last
+        mx, my = pygame.mouse.get_pos()
+        if not area.collidepoint(mx, my):
+            return
+        scale = FINE / area.width                                # cells per screen pixel
+        cx, cy = int((mx - area.left) * scale), int((my - area.top) * scale)
+        cells = field_cells(field, cx - LENS // 2, cy - LENS // 2, LENS)
+        picture = pygame.surfarray.make_surface(lut[cells].swapaxes(0, 1))
+        box = picture.get_rect(center=(mx, my)).clamp(area)
+        self.surface.blit(picture, box.topleft)
+        pygame.draw.rect(self.surface, PALETTE["yellow"], box.inflate(4, 4), 2, border_radius=4)
+        label = self._text(f"cells {cx - LENS // 2}..{cx + LENS // 2}, 1:1", "yellow", False, False)
+        self.surface.blit(label, (box.left, box.bottom + 4))
+
+    # --- a chess board -------------------------------------------------------------
+    LIGHT, DARK = (238, 216, 178), (176, 132, 96)
+    MARKS = {"last": (226, 206, 96), "selected": (120, 180, 110), "check": (220, 80, 70)}
+    GLYPH = {"K": "♚", "Q": "♛", "R": "♜", "B": "♝", "N": "♞", "P": "♟"}
+
+    def board(self, top, left, board, marks, flipped=False):
+        """An 8 x 8 board in the space the terminal gives it (48 x 24 characters)."""
+        side = min(48 * self.cw, 24 * self.ch) // 8 * 8
+        x0, y0 = (left + 2) * self.cw, top * self.ch + 4
+        square = side // 8
+        self.board_at = (x0, y0, square, flipped)
+        if self.piece_font is None or self.piece_font.get_height() < square * 0.9:
+            path = pygame.font.match_font("dejavusans") or pygame.font.match_font("freesans")
+            self.piece_font = pygame.font.Font(path, int(square * 0.82))
+            self.label_font = pygame.font.Font(path, max(10, square // 6))
+        cursor = marks.get("cursor")
+        for row in range(8):
+            for col in range(8):
+                rank, f = (row, 7 - col) if flipped else (7 - row, col)
+                s = rank * 8 + f
+                r = pygame.Rect(x0 + col * square, y0 + row * square, square, square)
+                light = (rank + f) % 2 == 1
+                pygame.draw.rect(self.surface, self.LIGHT if light else self.DARK, r)
+                mark = marks.get(s)
+                if mark in self.MARKS:
+                    layer = pygame.Surface(r.size, pygame.SRCALPHA)
+                    layer.fill((*self.MARKS[mark], 150 if mark != "check" else 190))
+                    self.surface.blit(layer, r.topleft)
+                if col == 0 or row == 7:                         # coordinates in the corners
+                    ink = self.DARK if light else self.LIGHT
+                    if col == 0:
+                        self.surface.blit(self.label_font.render(str(rank + 1), True, ink), (r.left + 3, r.top + 2))
+                    if row == 7:
+                        text = self.label_font.render("abcdefgh"[f], True, ink)
+                        self.surface.blit(text, (r.right - text.get_width() - 3, r.bottom - text.get_height() - 1))
+                piece = board[s]
+                if piece != ".":
+                    self._piece(piece, r)
+                if mark == "target":
+                    pygame.draw.circle(self.surface, (60, 90, 60), r.center, square * 0.14)
+                elif mark == "capture":
+                    pygame.draw.circle(self.surface, (60, 90, 60), r.center, square * 0.46, max(3, square // 14))
+                if s == cursor:
+                    pygame.draw.rect(self.surface, PALETTE["blue"], r.inflate(-2, -2), 4, border_radius=4)
+        pygame.draw.rect(self.surface, (60, 44, 30), (x0 - 3, y0 - 3, side + 6, side + 6), 3, border_radius=4)
+        if marks.get("hints"):
+            self._arrows(marks["hints"], x0, y0, square, flipped)
+
+    ARROWS = {1: (40, 170, 90), 2: (50, 120, 210), 3: (150, 150, 150)}
+
+    def _arrows(self, hints, x0, y0, square, flipped):
+        """Recommended moves as numbered arrows, the best on top."""
+        import math
+        layer = pygame.Surface(self.surface.get_size(), pygame.SRCALPHA)
+
+        def centre(s):
+            rank, f = s // 8, s % 8
+            col, row = (7 - f, rank) if flipped else (f, 7 - rank)
+            return x0 + col * square + square / 2, y0 + row * square + square / 2
+
+        for frm, to, n in sorted(hints, key=lambda h: -h[2]):
+            (ax, ay), (bx, by) = centre(frm), centre(to)
+            angle = math.atan2(by - ay, bx - ax)
+            head = square * 0.34
+            tip = (bx - math.cos(angle) * square * 0.18, by - math.sin(angle) * square * 0.18)
+            base = (tip[0] - math.cos(angle) * head, tip[1] - math.sin(angle) * head)
+            colour = (*self.ARROWS[n], 170)
+            pygame.draw.line(layer, colour, (ax, ay), base, max(4, square // 7))
+            wing = head * 0.6
+            left = (base[0] + math.sin(angle) * wing, base[1] - math.cos(angle) * wing)
+            right = (base[0] - math.sin(angle) * wing, base[1] + math.cos(angle) * wing)
+            pygame.draw.polygon(layer, colour, [tip, left, right])
+            pygame.draw.circle(layer, (*self.ARROWS[n], 235), (int(ax), int(ay)), square // 6)
+            label = self.label_font.render(str(n), True, (255, 255, 255))
+            layer.blit(label, label.get_rect(center=(int(ax), int(ay))))
+        self.surface.blit(layer, (0, 0))
+
+    def _piece(self, piece: str, r: pygame.Rect):
+        glyph = self.GLYPH[piece.upper()]
+        white = piece.isupper()
+        body = (250, 248, 240) if white else (28, 26, 30)
+        edge = (30, 28, 32) if white else (230, 228, 220)
+        outline = self.piece_font.render(glyph, True, edge)
+        rect = outline.get_rect(center=(r.centerx, r.centery + r.height * 0.03))
+        for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1), (-1, 1), (1, -1)):
+            self.surface.blit(outline, rect.move(dx, dy))
+        self.surface.blit(self.piece_font.render(glyph, True, body), rect)
+
+    def click_px(self, pos):
+        if not self.board_at:
+            return None
+        x0, y0, square, flipped = self.board_at
+        col, row = (pos[0] - x0) // square, (pos[1] - y0) // square
+        if not (0 <= col < 8 and 0 <= row < 8):
+            return None
+        rank, f = (row, 7 - col) if flipped else (7 - row, col)
+        return 1000 + rank * 8 + f
+
+    # --- big digits and dialogs --------------------------------------------------
+    def big(self, y, x, text, colour=None):
+        rgb = shade(PALETTE.get(colour, PALETTE[None]), True)
+        for k, char in enumerate(text):
+            glyph = GLYPHS.get(char)
+            if glyph is None:
+                continue
+            for r, row in enumerate(glyph.nested_values()):      # a glyph is a Unit of bool cells
+                for c, on in enumerate(row):
+                    if on:
+                        px = pygame.Rect((x + 6 * k + c) * self.cw, (y + r) * self.ch, self.cw, self.ch)
+                        pygame.draw.rect(self.surface, rgb, px.inflate(-2, -3), border_radius=2)
+
+    def dialog(self, top, title, items, colour="yellow", width=32):
+        rows = [("", False), (title, True), ("", False)] + [(t, False) for t in items] + [("", False)]
+        left = (WIDTH - width - 2) // 2
+        box = pygame.Rect(left * self.cw, top * self.ch, (width + 2) * self.cw, (len(rows) + 2) * self.ch)
+        layer = pygame.Surface(box.size, pygame.SRCALPHA)
+        layer.fill((8, 11, 20, 225))
+        self.surface.blit(layer, box.topleft)
+        pygame.draw.rect(self.surface, PALETTE.get(colour), box, 2, border_radius=10)
+        for i, (text, bold) in enumerate(rows, 1):
+            if bold:
+                surf = self._text(text, colour, True, False)
+                self.surface.blit(surf, (box.centerx - surf.get_width() // 2, (top + i) * self.ch + self.ch * 0.08))
+            else:
+                self.put(top + i, left + 1, "    " + text)
+
+
+def font_and_cell(target_ch: int = 24):
+    path = pygame.font.match_font("dejavusansmono") or pygame.font.match_font("monospace")
+    return path, max(8, target_ch // 2), target_ch
+
+
+def key_codes(event) -> int | None:
+    if event.key in SPECIAL:
+        return SPECIAL[event.key]
+    if event.unicode and len(event.unicode) == 1 and ord(event.unicode) < 128:
+        return ord(event.unicode.lower()) if event.unicode.isalpha() else ord(event.unicode)
+    return None
+
+
+def play(window, scr, clock, name: str, fps: int, frames: int | None = None, script=None) -> bool:
+    """Run one game until its menu quits (True) or the window closes (False)."""
+    module, start, _, _, held = GAMES[name]
+    game, frame = start(), 0
+    while frames is None or frame < frames:
+        keys = set()
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return False
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_z:
+                    scr.zoom = not scr.zoom
+                    continue
+                code = key_codes(event)
+                if code is not None:
+                    keys.add(code)
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                code = scr.click_px(event.pos)                 # a board square clicked
+                if code is not None:
+                    keys.add(code)
+        if held:
+            pressed = pygame.key.get_pressed()
+            keys |= {code for key, code in HELD.items() if pressed[key]}   # held keys move every frame
+        if script:
+            keys |= script.get(frame, set())
+        game = module.tick(game, keys)
+        if game is None:
+            return True
+        window.fill(BACKGROUND)
+        module.draw(scr, game)
+        scr.lens()
+        pygame.display.flip()
+        clock.tick(fps)
+        frame += 1
+    return True
+
+
+def chooser(window, scr, clock) -> str | None:
+    names = list(GAMES)
+    while True:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return None
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_q, pygame.K_ESCAPE):
+                    return None
+                for i, name in enumerate(names):
+                    if event.unicode == str(i + 1):
+                        return name
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                row = event.pos[1] // scr.ch
+                for i, name in enumerate(names):
+                    if 7 + 4 * i <= row < 10.5 + 4 * i:
+                        return name
+        window.fill(BACKGROUND)
+        scr.put(3, 26, "U N I T   A R C A D E", "yellow", True)
+        scr.put(5, 14, "games whose every frame is a Unit of 3125 × 3125 cells", None, dim=True)
+        for i, name in enumerate(names):
+            _, _, line, extra, _ = GAMES[name]
+            y = 7 + 4 * i
+            box = pygame.Rect(16 * scr.cw, y * scr.ch, 48 * scr.cw, int(3.5 * scr.ch))
+            hover = box.collidepoint(pygame.mouse.get_pos())
+            pygame.draw.rect(window, FIELD if not hover else (24, 33, 58), box, border_radius=10)
+            pygame.draw.rect(window, PALETTE[("cyan", "magenta", "yellow")[i]], box, 2, border_radius=10)
+            scr.put(y + 0.6, 19, f"{i + 1}", "yellow", True)
+            scr.put(y + 0.6, 23, f"Unit {name.capitalize()}", ("cyan", "magenta", "yellow")[i], True)
+            scr.put(y + 1.6, 23, f"{line} · {extra}")
+        scr.put(21, 23, "1 / 2 / 3 or click to play · Q quits", "blue")
+        scr.put(22, 22, "W/S ↑/↓ ←/→ A/D move · P pause · U Units", "blue")
+        scr.put(23, 19, "Z: a lens on the full 3125 × 3125 cells (mouse)", "blue")
+        pygame.display.flip()
+        clock.tick(30)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("game", nargs="?", choices=list(GAMES))
+    p.add_argument("--fps", type=int, default=30)
+    p.add_argument("--cell", type=int, default=25, help="pixels per game unit: 25 shows 625 x 625")
+    p.add_argument("--screenshot", help="run a short scripted session and save a picture (testing)")
+    args = p.parse_args(argv)
+    pygame.init()
+    font_path, cw, ch = font_and_cell(args.cell)
+    window = pygame.display.set_mode((COLS * cw, ROWS * ch), pygame.SCALED | pygame.RESIZABLE)
+    pygame.display.set_caption("Unit Arcade")
+    scr, clock = PygameScreen(window, cw, ch, font_path), pygame.time.Clock()
+    if args.screenshot:                     # e.g. --screenshot out.png breaker
+        play(window, scr, clock, args.game or "breaker", 1000, frames=240,
+             script={10: {ord(" ")}, 11: {ord(" ")}, 60: {ord("u")}})
+        pygame.image.save(window, args.screenshot)
+        return
+    choice = args.game
+    while True:
+        choice = choice or chooser(window, scr, clock)
+        if choice is None or not play(window, scr, clock, choice, args.fps):
+            break
+        choice = None
+    pygame.quit()
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

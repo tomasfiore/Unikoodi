@@ -183,6 +183,7 @@
         </select>
         <select id="cubeColour" aria-label="Cube colours">
           <option value="emotion">colour: emotions</option>
+          <option value="chars">colour: characters (chess)</option>
           <option value="picture">colour: picture pixels</option>
         </select>
         <select id="cubeLayout" aria-label="Cube layout">
@@ -479,6 +480,30 @@ setLayout('tree');
 
 const showingPicture = () => $('cubeColour').value === 'picture';
 
+// Characters by kind, chess-aware: in a 125-cell position block (cells 0-63 the squares a1..h8)
+// white pieces are ivory, black pieces near-black, empty squares light or dark like a board;
+// typed cells (Private Use Area) show their kind: booleans green/red, digits blue, empty dim.
+function charColour(c, i) {
+  const code = c.codePointAt(0), cell = i % 125;
+  if (code >= 0xE000 && code <= 0xE1FF) {
+    if (code === 0xE011) return [70, 180, 90, 0.9];             // true
+    if (code === 0xE010) return [200, 70, 60, 0.9];             // false
+    if (code === 0xE0FF) return [0, 0, 0, 0.04];                // an empty cell
+    if (code <= 0xE005) return [60, 100, 200, 0.35 + 0.13 * (code - 0xE000)];   // digit 0-5
+    return [150, 90, 200, 0.5 + 0.5 * (code - 0xE100) / 255];   // unorm
+  }
+  if ('KQRBNP'.includes(c)) return [250, 244, 225, 1];
+  if ('kqrbnp'.includes(c)) return [35, 30, 35, 1];
+  if (c === '.') return cell < 64 && (Math.floor(cell / 8) + cell % 8) % 2 ? [238, 216, 178, 0.55] : [176, 132, 96, 0.55];
+  if (/[a-h]/.test(c)) return [80, 130, 220, 0.75];              // files (moves in PGN text)
+  if (/[0-9]/.test(c)) return [60, 180, 200, 0.75];
+  if (c === 'x') return [220, 70, 60, 0.9];                       // captures
+  if (c === '+' || c === '#') return [210, 60, 200, 0.95];        // checks, mates
+  if (c === 'O' || c === '-') return [230, 170, 40, 0.8];         // castling
+  if (/\s/.test(c)) return [0, 0, 0, 0];
+  return [140, 140, 150, 0.35];                                    // other text: names, tags
+}
+
 function cubeData() {
   cube.real.fill(0); cube.fill.fill(null); cube.chars.fill('');
   if (showingPicture()) {
@@ -492,6 +517,21 @@ function cubeData() {
       cube.fill[i] = `rgba(${r},${g},${b},${alpha})`; cube.real[i] = 1; cube.chars[i] = p.text[i];
     });
     $('cubeInfo').textContent = `${p.name} · 125 × 125 pixels = 15,625 characters · ${p.mode}`;
+    return;
+  }
+  if ($('cubeColour').value === 'chars') {
+    if (!state.result) return;
+    const fins = leaves(finalTree(), [], []);
+    let used = 0;
+    fins.forEach(([leaf], k) => leaf.characters.forEach((c, j) => {
+      const i = k * 5 + j;
+      if (i >= CELLS || c.pad) return;
+      const [r, g, b, a] = charColour(c.char, i);
+      if (a <= 0) return;
+      cube.fill[i] = `rgba(${r},${g},${b},${a})`; cube.chars[i] = c.char; cube.real[i] = 1; used++;
+    }));
+    const part = library.current && library.current.part_title ? ` · ${library.current.part_title}` : '';
+    $('cubeInfo').textContent = `${used.toLocaleString()} cells · each 5×5×5 block is 125 cells${part}`;
     return;
   }
   // Emotion colours per cell from the current layer, characters from the final tree.
@@ -735,7 +775,9 @@ async function loadBook(id, part) {
     if (!res.ok) throw new Error(b.error || res.statusText);
     library.current = b;
     $('text').value = b.text;
-    $('bookPart').textContent = `${b.title.slice(0, 40)} · part ${b.part + 1} of ${b.parts}`;
+    $('bookPart').textContent = `${b.title.slice(0, 40)} · part ${b.part + 1} of ${b.parts}`
+      + (b.part_title ? ` · ${b.part_title.slice(0, 48)}` : '');
+    if (b.chess) $('cubeColour').value = 'chars';             // chess Units: pieces, squares, cells
     $('bookNav').hidden = false;
     $('bookPrev').disabled = b.part === 0;
     $('bookNext').disabled = b.part >= b.parts - 1;

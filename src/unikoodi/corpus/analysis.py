@@ -22,11 +22,12 @@ def read_units(paths, model_path: Path, windows: int = 256, threads: int = 0) ->
 
     import torch
 
-    from ..emotion.config import NEUTRAL, WINDOW
+    from ..emotion.config import NEUTRAL, WINDOW, palette
     from ..emotion.model import load
     torch.set_num_threads(threads or os.cpu_count())
     model, vocab, _, extra = load(model_path)
     model_info = {"file": Path(model_path).name, "stage": extra.get("stage"), "step": extra.get("step")}
+    shown = palette(extra.get("licence_mode"))
     readings = []
     for path in paths:
         header = Unit.peek(path)
@@ -46,6 +47,7 @@ def read_units(paths, model_path: Path, windows: int = 256, threads: int = 0) ->
             "emotions": [sum(p[k] for p in probs) / n for k in range(len(probs[0]) if probs else 9)],
             "colours": [sum(c[k] for c in cols) / n for k in range(len(cols[0]) if cols else 11)],
             "intensity": sum(max(p[:NEUTRAL]) for p in probs) / n,
+            "palette": shown,
         })
     return readings
 
@@ -66,7 +68,7 @@ def relative_colours(readings: list) -> list:
     stands out (z / 3, capped at 1). The raw reading is kept under "absolute".
     """
     from ..emotion.analyse import _hex, _rgb
-    from ..emotion.config import COLOUR_NAMES, COLOURS, EMOTIONS, LABELS
+    from ..emotion.config import COLOURS, EMOTIONS, LABELS, palette
 
     groups = {}
     for r in readings:
@@ -88,16 +90,17 @@ def relative_colours(readings: list) -> list:
         top_c = max(range(len(COLOURS)), key=lambda k: cz[k])
         intensity = min(1.0, max(0.0, ez[top_e] / 3))
         raw_top_c = max(range(len(COLOURS)), key=lambda k: r["colours"][k])
+        shown = r.get("palette") or palette("research")
         blocks.append({
             "method": f"relative to {basis['size']} texts ({basis['group']})",
-            "colour": _hex(_rgb(COLOURS[COLOUR_NAMES[top_c]]), intensity),
-            "colour_name": COLOUR_NAMES[top_c], "intensity": round(intensity, 4),
+            "colour": _hex(_rgb(shown[top_c][1]), intensity),
+            "colour_name": shown[top_c][0], "intensity": round(intensity, 4),
             "top_emotion": EMOTIONS[top_e],
             "distinctive": {EMOTIONS[k]: round(ez[k], 2)
                             for k in sorted(range(len(EMOTIONS)), key=lambda k: -ez[k])[:3]},
             "absolute": {
-                "colour": _hex(_rgb(COLOURS[COLOUR_NAMES[raw_top_c]]), r["intensity"]),
-                "colour_name": COLOUR_NAMES[raw_top_c], "intensity": round(r["intensity"], 4),
+                "colour": _hex(_rgb(shown[raw_top_c][1]), r["intensity"]),
+                "colour_name": shown[raw_top_c][0], "intensity": round(r["intensity"], 4),
                 "top_emotion": EMOTIONS[max(range(len(EMOTIONS)), key=lambda k: r["emotions"][k])],
                 "emotions": {LABELS[k]: round(v, 4) for k, v in enumerate(r["emotions"])},
             },
@@ -196,10 +199,11 @@ def corpus_emotions(unit_path: Path, model_path: Path, sample: int = 3000, seed:
 
     import torch
 
-    from ..emotion.config import COLOUR_NAMES, COLOURS, EMOTIONS, LABELS, WINDOW
+    from ..emotion.config import COLOURS, EMOTIONS, LABELS, WINDOW, palette
     from ..emotion.model import load
     torch.set_num_threads(threads)
     model, vocab, thresholds, extra = load(model_path)
+    shown = palette(extra.get("licence_mode"))
     unit_path = Path(unit_path)
     header = Unit.peek(unit_path)
     branch_size = 5 ** (header["depth"] - 1)
@@ -233,7 +237,7 @@ def corpus_emotions(unit_path: Path, model_path: Path, sample: int = 3000, seed:
         p, c = probs[idx], cols[idx]
         k = max(range(len(COLOURS)), key=lambda j: c[j])
         return {"title": rows[idx][0]["title"], "opening": rows[idx][1][:90],
-                "colour": COLOURS[COLOUR_NAMES[k]], "colour_name": COLOUR_NAMES[k],
+                "colour": shown[k][1], "colour_name": shown[k][0],
                 "intensity": round(max(p[:len(EMOTIONS)]), 3)}
 
     strongest = {LABELS[k]: [describe(i) for i in sorted(range(n), key=lambda i: -probs[i][k])[:5]]
@@ -247,14 +251,14 @@ def corpus_emotions(unit_path: Path, model_path: Path, sample: int = 3000, seed:
         bc = [sum(cols[i][k] for i in members) / len(members) for k in range(len(COLOURS))]
         be = [sum(probs[i][k] for i in members) / len(members) for k in range(len(EMOTIONS))]
         top_c = max(range(len(COLOURS)), key=lambda k: bc[k])
-        branches.append({"branch": b, "articles": len(members), "colour_name": COLOUR_NAMES[top_c],
-                         "colour": COLOURS[COLOUR_NAMES[top_c]],
+        branches.append({"branch": b, "articles": len(members), "colour_name": shown[top_c][0],
+                         "colour": shown[top_c][1],
                          "top_emotion": EMOTIONS[max(range(len(EMOTIONS)), key=lambda k: be[k])]})
     return {
         "unit": unit_path.name, "model": Path(model_path).name, "model_stage": extra.get("stage"),
         "sample": n, "mean": dict(zip(LABELS, mean)), "detected_share": dict(zip(LABELS, detected)),
         "dominant_share": {EMOTIONS[k]: dominant[k] / n for k in range(len(EMOTIONS))},
-        "colour_share": {COLOUR_NAMES[k]: colour_counts[k] / n for k in range(len(COLOURS))},
+        "colour_share": {shown[k][0]: colour_counts[k] / n for k in range(len(COLOURS))},
         "strongest": strongest, "branches": branches,
     }
 

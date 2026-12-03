@@ -29,9 +29,27 @@ First public version.
 - `unikoodi` command line.
 - Commercially safe by default: `unikoodi.licences` records every data source's licence;
   emotion training uses only commercially usable data (GoEmotions, XED, public-domain books,
-  Wikipedia) with Plutchik-based emotion colours, and `--licence research` opts into the
+  Wikipedia) with colours taken from the emotions, and `--licence research` opts into the
   non-commercial dair-ai/emotion and NRC lexicons. Checkpoints record their sources and
   whether commercial use is allowed; the viewer shows it.
+- Emotion colours: anger red, anticipation violet, disgust moss green, fear dark red, joy
+  yellow, sadness midnight blue, surprise orange, trust calm green, neutral gray
+  (`EMOTION_COLOURS`); `palette()` maps a model's colour outputs to them, so commercial models
+  need no retraining when the colours change.
+- Training: short neutral Wikipedia sentences (`--neutral-sentences`) and emotion-aware
+  Finnish balancing against the "short Finnish text is emotional" bias; per-language
+  false-emotion-on-neutral metrics.
+- `examples/`: Unit Rally and Unit Breaker, games whose field (a depth-10 Unit of
+  3125 × 3125 cells), state, blocks and records are Units; terminal versions and
+  `unit_arcade.py`, a pygame window for both with a full-resolution lens (`[games]` extra).
+- `examples/unit_chess.py`: chess with every position a 125-cell Unit — complete rules
+  (perft-verified), a five-level computer, master-game replays, terminal and window;
+  `examples/unit_morphy.py`: a Morphy-style engine (opening book from his games as a Unit of
+  80-cell records, evaluation learned from his moves). `scripts/download_chess.py`: chess
+  books, 105 000 master games, all of Morphy's games, 5 million Lichess puzzles. Chess Units
+  for the viewer's cube (Morphy's games, the engine's book, the master games) and a
+  "characters (chess)" cube colouring; move recommendations (H) in the chess game, and a
+  limited-advice mode (L on the menu: each player may ask the engine and Morphy 5 times a game).
 - Book copyright status (`public domain` / `us only` / `copyrighted`) from every author's and
   translator's death year and Gutenberg's COPYRIGHTED marker; the world-books downloader
   fetches only life+70 public-domain books by default. NOTICE file with attributions.

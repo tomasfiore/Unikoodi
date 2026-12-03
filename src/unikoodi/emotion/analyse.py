@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 
 from ..unit import BRANCH, Unit
-from .config import COLOUR_NAMES, COLOURS, FINAL, LABELS, NEUTRAL, WINDOW, WINDOW_DEPTH
+from .config import COLOURS, FINAL, LABELS, NEUTRAL, WINDOW, WINDOW_DEPTH, palette
 from .model import MASK, PAD, load, unit_windows
 
 
@@ -35,6 +35,7 @@ class UnitColourer:
 
     def __init__(self, path: Path = FINAL):
         self.model, self.vocab, self.thresholds, self.extra = load(path)
+        self.palette = palette(self.extra.get("licence_mode"))  # (name, hex) per colour output
 
     @property
     def layers(self) -> int:
@@ -112,8 +113,8 @@ class UnitColourer:
         emo, col, chars = raw["emo"], raw["col"], raw["chars"]
         intensity = max(emo[:NEUTRAL]) if chars else 0.0
         ranked = sorted(range(len(COLOURS)), key=lambda k: -col[k])
-        top = COLOUR_NAMES[ranked[0]]
-        blend = [sum(col[k] * _rgb(COLOURS[n])[i] for k, n in enumerate(COLOUR_NAMES)) for i in range(3)]
+        top, top_hex = self.palette[ranked[0]]
+        blend = [sum(col[k] * _rgb(hex_)[i] for k, (_, hex_) in enumerate(self.palette)) for i in range(3)]
         return {
             "path": list(path),
             "text": text,
@@ -121,10 +122,10 @@ class UnitColourer:
             "emotions": {LABELS[k]: round(p, 4) for k, p in enumerate(emo)},
             "detected": [LABELS[k] for k in range(len(LABELS)) if chars and emo[k] >= self.thresholds[k]],
             "intensity": round(intensity, 4),
-            "colour": _hex(_rgb(COLOURS[top]), intensity),
+            "colour": _hex(_rgb(top_hex), intensity),
             "colour_name": top,
             "blend": _hex(blend, intensity),
-            "palette": [{"hex": COLOURS[COLOUR_NAMES[k]], "name": COLOUR_NAMES[k],
+            "palette": [{"hex": self.palette[k][1], "name": self.palette[k][0],
                          "weight": round(col[k], 4)} for k in ranked if col[k] >= 0.02],
         }
 

@@ -63,6 +63,21 @@ SOURCES = {
         "Gokaslan & Cohen (2019), OpenWebText Corpus.",
         "https://huggingface.co/datasets/Skylion007/openwebtext",
         "the web pages themselves are not openly licensed"),
+    "lichess-puzzles": Source(
+        "Lichess puzzle database", "CC0-1.0", True,
+        "Lichess.org open database: puzzles generated from rated games.",
+        "https://database.lichess.org/#puzzles"),
+    "pgnmentor": Source(
+        "PGN Mentor game collections", "free of charge; no licence stated", None,
+        "Game collections of famous players, pgnmentor.com.",
+        "https://www.pgnmentor.com/files.html",
+        "game moves are facts, but the collections are someone's compilation: not used for "
+        "commercial training"),
+    "full-morphy": Source(
+        "The Full Morphy (Tim Krabbé, Jack Goossens)", "free download; no licence stated", None,
+        "All 415 surviving games of Paul Morphy, after Maroczy (1909) and Sergeant (1916, 1930).",
+        "https://timkr.home.xs4all.nl/ChessTutor/morphy.htm",
+        "the games are from 1846-1869; the collection carries no licence: not used for commercial training"),
     "dair-emotion": Source(
         "dair-ai/emotion", "educational and research purposes only", False,
         "Saravia et al. (2018), CARER: Contextualized Affect Representations for Emotion Recognition.",

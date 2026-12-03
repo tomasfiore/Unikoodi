@@ -20,7 +20,7 @@ EMOTIONS = ["anger", "anticipation", "disgust", "fear", "joy", "sadness", "surpr
 LABELS = EMOTIONS + ["neutral"]
 NEUTRAL = LABELS.index("neutral")
 
-# The 11 colours of the NRC Word-Colour Association Lexicon.
+# The model's 11 colour outputs: the colours of the NRC Word-Colour Association Lexicon.
 COLOURS = {
     "white": "#FFFFFF", "black": "#000000", "red": "#E01E1E", "green": "#1E9E3C",
     "yellow": "#FFD700", "blue": "#1F4FD8", "brown": "#7B4A1E", "pink": "#FF8FB8",
@@ -28,15 +28,40 @@ COLOURS = {
 }
 COLOUR_NAMES = list(COLOURS)
 
-# Emotion -> colour, after Plutchik's wheel of emotions (joy yellow, trust green, sadness
-# blue, disgust purple, anger red, anticipation orange; fear and surprise are dark green
-# and light blue on the wheel, here black and white so every emotion has its own colour).
-# Used as the colour targets in "commercial" training, which avoids the non-commercial
-# NRC lexicons.
-EMOTION_COLOURS = {
+# Which colour output stands for each emotion. "Commercial" training, which avoids the
+# non-commercial NRC lexicons, takes its colour targets from the emotion labels through
+# this table, so in such a model every output used here means one emotion.
+EMOTION_SLOTS = {
     "anger": "red", "anticipation": "orange", "disgust": "purple", "fear": "black",
     "joy": "yellow", "sadness": "blue", "surprise": "white", "trust": "green", "neutral": "grey",
 }
+
+# How each emotion is shown: its colour's name and hex code.
+EMOTION_COLOURS = {
+    "anger": ("red", "#E01E1E"),
+    "anticipation": ("violet", "#8F00FF"),
+    "disgust": ("moss green", "#8A9A5B"),
+    "fear": ("dark red", "#8B0000"),
+    "joy": ("yellow", "#FFD700"),
+    "sadness": ("midnight blue", "#191970"),
+    "surprise": ("orange", "#FF8C00"),
+    "trust": ("calm green", "#5DBB8A"),
+    "neutral": ("gray", "#808080"),
+}
+
+
+def palette(licence_mode: str | None = "commercial") -> list:
+    """(name, hex) for each of the model's colour outputs, as it is shown.
+
+    A commercial model learned each output in EMOTION_SLOTS as one emotion, so the output is
+    shown in that emotion's colour (EMOTION_COLOURS). A research model learned the NRC
+    lexicon's real colours, so its outputs keep them. Checkpoints older than licence modes
+    were research models.
+    """
+    if licence_mode != "commercial":
+        return [(name, COLOURS[name]) for name in COLOUR_NAMES]
+    shown = {slot: EMOTION_COLOURS[emotion] for emotion, slot in EMOTION_SLOTS.items()}
+    return [shown.get(name, (name, COLOURS[name])) for name in COLOUR_NAMES]
 
 # Data sources per licence mode (see unikoodi.licences).
 LICENCE_SOURCES = {

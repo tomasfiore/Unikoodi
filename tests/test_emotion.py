@@ -128,15 +128,49 @@ class ModelTests(unittest.TestCase):
 
 class EmotionColourTargetTests(unittest.TestCase):
     def test_colours_follow_emotions(self):
-        from unikoodi.emotion.config import COLOUR_NAMES, EMOTION_COLOURS
+        from unikoodi.emotion.config import COLOUR_NAMES, EMOTION_SLOTS
         from unikoodi.emotion.data import emotion_colour_target, labels_vector
         anger = emotion_colour_target(labels_vector(["anger"]))
         self.assertEqual(COLOUR_NAMES[anger.index(1.0)], "red")
         mixed = emotion_colour_target(labels_vector(["joy", "trust"]))
         self.assertAlmostEqual(mixed[COLOUR_NAMES.index("yellow")], 0.5)
         self.assertAlmostEqual(mixed[COLOUR_NAMES.index("green")], 0.5)
-        self.assertEqual(len(set(EMOTION_COLOURS.values())), len(EMOTION_COLOURS))  # one colour each
+        self.assertEqual(len(set(EMOTION_SLOTS.values())), len(EMOTION_SLOTS))  # one output each
+
+    def test_palette_shows_emotion_colours(self):
+        from unikoodi.emotion.config import COLOUR_NAMES, COLOURS, EMOTION_COLOURS, EMOTION_SLOTS, palette
+        shown = palette("commercial")
+        self.assertEqual(len(shown), len(COLOURS))
+        for emotion, slot in EMOTION_SLOTS.items():
+            self.assertEqual(shown[COLOUR_NAMES.index(slot)], EMOTION_COLOURS[emotion])
+        self.assertEqual(shown[COLOUR_NAMES.index("black")], ("dark red", "#8B0000"))      # fear
+        self.assertEqual(shown[COLOUR_NAMES.index("orange")], ("violet", "#8F00FF"))      # anticipation
+        self.assertEqual(len({name for name, _ in shown}), len(shown))                     # names stay unique
+        self.assertEqual(palette("research"), [(n, COLOURS[n]) for n in COLOUR_NAMES])   # real NRC colours
+        self.assertEqual(palette(None), palette("research"))
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BalanceTests(unittest.TestCase):
+    def test_sentences_keeps_short_whole_sentences(self):
+        from unikoodi.emotion.data import sentences
+        text = "Helsinki on pääkaupunki. Se perustettiin 1550.\n* list item.\n" + "x" * 200 + "."
+        self.assertEqual(sentences(text), ["Helsinki on pääkaupunki.", "Se perustettiin 1550."])
+
+    def test_balance_languages_boosts_rare_finnish_emotions(self):
+        from unikoodi.emotion.data import balance_languages, labels_vector
+
+        def item(lang, label):
+            return {"text": label, "y": labels_vector([label]), "lang": lang}
+        train = ([item("en", "joy")] * 50 + [item("en", "neutral")] * 50
+                 + [item("fi", "joy")] * 5 + [item("fi", "neutral")] * 45)
+        out = balance_languages(train, cap=5)
+        fi = [it for it in out if it["lang"] == "fi"]
+        joy = sum(it["text"] == "joy" for it in fi)
+        self.assertEqual(sum(it["lang"] == "en" for it in out), 100)    # English untouched
+        self.assertEqual(sum(it["text"] == "neutral" for it in fi), 90)  # 45 x language ratio 2
+        self.assertEqual(joy, 25)                                         # 5 x cap
+        self.assertGreater(joy / len(fi), 5 / 50)

@@ -1,0 +1,427 @@
+"""Unit Breaker: a slate at the bottom, a wall of blocks in the top half, and everything a Unit.
+
+* The **field** is a depth-10 Unit of 3125 x 3125 cells, path (y1, x1, y2, x2, ..., y5, x5)
+  (see unitgame.py); the game measures it in 25 x 25 game units of 125 x 125 cells. A block
+  is 625 x 125 cells: exactly the branch under (y1, x1, y2), one slice of the Unit.
+* The **blocks** are a depth-3 Unit of 125 int cells, path (y1, x1, y2): the field's own
+  tree with its last level cut off, one cell per block slot. A cell holds the block's
+  hit points 0-5; 0 means gone.
+* The **sparks** are a second Unit of the same shape: how long each slot still flashes
+  (a hit block) or crumbles (a broken one), 0-5.
+* The **game state** is one Unit of typed cells: positions as five base-5 digit cells (a cell
+  coordinate), velocities as unorm cells, lives and level as int cells (at most 5 each,
+  so five levels and five lives), the score as six base-5 digits.
+* The **records** (best score and level) are a Unit saved as a .unit file between games.
+
+    python examples/unit_breaker.py            # menu: play, or watch the computer
+    python examples/unit_breaker.py --demo     # the computer plays, printed frames
+
+Keys: ←/→ or A/D move the slate, space launches the ball, P pauses, U shows the Units,
+Q goes back to the menu / quits.
+"""
+from __future__ import annotations
+
+import argparse
+import math
+import random
+
+import numpy as np
+from unitgame import (
+    PANEL,
+    RECORDS,
+    SCALE,
+    SIDE,
+    Canvas,
+    Layout,
+    branch_template,
+    field_rows,
+    load_records,
+    pressed,
+    run,
+    save_records,
+    unit_lines,
+)
+
+from unikoodi import Unit
+
+FPS = 30
+SLATE, SLATE_Y = 5, SIDE - 2          # slate width and row
+MAX_ANGLE = 1.05                      # radians from vertical at the slate's edge
+SLATE_SPEED, HOLD = 0.9, 5
+START_LIVES, MAX_LIVES = 3, 5
+LEVEL_BONUS, WIN_BONUS = 10, 50       # points per life left when a level / the game is cleared
+TITLE, PLAYING, PAUSED, OVER, WON = range(5)
+LOST, CLEARED = 1, 2                  # what the border is flashing for
+
+# Hit points per block, rows 2-11 (the top half), five blocks per row. Five levels: a level
+# number lives in an int cell, which holds 0-5.
+LEVELS = [
+    ["00000", "00000", "11111", "11111", "22222", "22222", "33333", "33333", "00000", "00000"],
+    ["00100", "01210", "12321", "23432", "34543", "23432", "12321", "01210", "00100", "00000"],
+    ["50505", "05050", "40404", "04040", "30303", "03030", "20202", "02020", "10101", "01010"],
+    ["55555", "44444", "04440", "03330", "00200", "00200", "11111", "11111", "00000", "00000"],
+    ["55555", "51115", "51215", "51115", "55055", "00000", "22222", "22222", "11111", "11111"],
+]
+FIRST_ROW = 2
+
+STATE = Layout(
+    screen="int", auto="bool", show="int",
+    ball_x="pos", ball_y="pos", vx=("signed", 1.0), vy=("signed", 1.0),
+    trail_x="pos", trail_y="pos", trail2_x="pos", trail2_y="pos",
+    slate="pos", hold="int", leftward="bool", aim=("signed", 2.0),
+    stuck="bool", lives="int", level="int", score=("count", 6), hits=("count", 2),
+    flash=("count", 3), alert=("count", 2), alert_kind="int", tick="bool", new_best="bool",
+)
+get, put = STATE.get, STATE.set
+
+
+# ---------------------------------------------------------------------------
+# Blocks and sparks: depth-3 Units, one int cell per five-cell block slot
+# ---------------------------------------------------------------------------
+
+def block_path(x: int, y: int) -> tuple:
+    """The blocks-Unit path of the block covering field cell (x, y): the field path minus x2."""
+    return (y // 5, x // 5, y % 5)
+
+
+def empty_slots() -> Unit:
+    return Unit.from_values([0] * 125)
+
+
+def level_blocks(level: int) -> Unit:
+    blocks = empty_slots()
+    for row, line in enumerate(LEVELS[level]):
+        for column, hp in enumerate(line):
+            if hp != "0":
+                blocks = blocks.with_value(block_path(5 * column, FIRST_ROW + row), int(hp))
+    return blocks
+
+
+def block_at(blocks: Unit, x: int, y: int) -> int:
+    return blocks.value(block_path(x, y)) if 0 <= x < SIDE and 0 <= y < SIDE else 0
+
+
+def blocks_left(blocks: Unit) -> int:
+    return sum(1 for v in blocks.values(padded=False) if v)
+
+
+def fade(sparks: Unit) -> Unit:
+    return sparks.map_values(lambda v: max(0, v - 1))
+
+
+# ---------------------------------------------------------------------------
+# Rules
+# ---------------------------------------------------------------------------
+
+def speed_for(s: Unit) -> float:
+    return min(0.85, 0.4 + 0.035 * get(s, "level") + 0.008 * min(get(s, "hits"), 25))
+
+
+def new_game(records: Unit, auto: bool = False, show: int = 0, screen: int = PLAYING) -> tuple:
+    s = STATE.new(screen=screen, auto=auto, show=show, slate=(SIDE - SLATE) / 2,
+                  lives=START_LIVES, level=0)
+    return start_ball(s), level_blocks(0), empty_slots(), records
+
+
+def start_ball(s: Unit) -> Unit:
+    return put(s, stuck=True, hits=0, flash=FPS * 2)
+
+
+def launch(s: Unit) -> Unit:
+    angle = random.uniform(-0.6, 0.6)
+    speed = speed_for(s)
+    return put(s, stuck=False, vx=speed * math.sin(angle), vy=-speed * math.cos(angle))
+
+
+def hit(s: Unit, blocks: Unit, sparks: Unit, x: int, y: int) -> tuple:
+    path = block_path(x, y)
+    hp = blocks.value(path) - 1
+    s = put(s, score=get(s, "score") + (6 if hp == 0 else 1))
+    return s, blocks.with_value(path, hp), sparks.with_value(path, 5)
+
+
+def physics(s: Unit, blocks: Unit, sparks: Unit) -> tuple:
+    for name in ("flash", "alert"):
+        if get(s, name):
+            s = put(s, **{name: get(s, name) - 1})
+    s = put(s, tick=not get(s, "tick"))
+    if get(s, "tick"):
+        sparks = fade(sparks)                           # sparks last ten ticks at most
+    if get(s, "stuck"):
+        x, y = get(s, "slate") + SLATE / 2 - 0.5, SLATE_Y - 1       # resting on the slate
+        return put(s, ball_x=x, ball_y=y, trail_x=x, trail_y=y, trail2_x=x, trail2_y=y), blocks, sparks
+    x, y, vx, vy = (get(s, k) for k in ("ball_x", "ball_y", "vx", "vy"))
+    s = put(s, trail2_x=get(s, "trail_x"), trail2_y=get(s, "trail_y"), trail_x=x, trail_y=y)
+
+    nx = x + vx                                         # across; (x, y) is the ball's corner
+    if nx < 0:
+        nx, vx = -nx, -vx
+    elif nx >= SIDE - 1:
+        nx, vx = 2 * (SIDE - 1) - nx - 1e-3, -vx
+    elif int(nx) != int(x) and block_at(blocks, int(nx), int(y)):
+        s, blocks, sparks = hit(s, blocks, sparks, int(nx), int(y))
+        nx, vx = x, -vx
+    ny = y + vy                                         # up and down
+    bounced = False
+    if ny < 0:
+        ny, vy = -ny, -vy
+    elif int(ny) != int(y) and ny < SIDE and block_at(blocks, int(nx), int(ny)):
+        s, blocks, sparks = hit(s, blocks, sparks, int(nx), int(ny))
+        ny, vy, bounced = y, -vy, True
+    slate = get(s, "slate")
+    centre = nx + 0.5
+    # "<=": positions are stored to the cell, so the ball can land exactly on the slate's row
+    if vy > 0 and y <= SLATE_Y - 1 <= ny and slate - 0.5 <= centre <= slate + SLATE + 0.5:
+        offset = max(-1.0, min(1.0, (centre - (slate + SLATE / 2)) / (SLATE / 2)))
+        s = put(s, hits=get(s, "hits") + 1, aim=random.uniform(-2, 2))
+        speed, angle = speed_for(s), offset * MAX_ANGLE
+        vx, vy, ny = speed * math.sin(angle), -speed * math.cos(angle), SLATE_Y - 1.01
+    if not bounced and ny >= SIDE:                      # lost the ball
+        lives = get(s, "lives") - 1
+        s = put(s, lives=lives, alert=FPS, alert_kind=LOST)
+        if lives:
+            return start_ball(s), blocks, sparks
+        if get(s, "screen") == PLAYING:
+            return put(s, screen=OVER), blocks, sparks
+        return new_game(None, True, get(s, "show"), TITLE)[:3]   # the menu's game restarts
+    s = put(s, ball_x=nx, ball_y=ny, vx=vx, vy=vy)
+    if not blocks_left(blocks):                         # level cleared
+        level, lives = get(s, "level") + 1, get(s, "lives")
+        if level == len(LEVELS):
+            if get(s, "screen") != PLAYING:
+                return new_game(None, True, get(s, "show"), TITLE)[:3]
+            return put(s, screen=WON, score=get(s, "score") + WIN_BONUS * lives), blocks, sparks
+        s = put(s, level=level, lives=min(MAX_LIVES, lives + 1), alert=FPS, alert_kind=CLEARED,
+                score=get(s, "score") + LEVEL_BONUS * lives)
+        return start_ball(s), level_blocks(level), empty_slots()
+    return s, blocks, sparks
+
+
+def computer(s: Unit) -> Unit:
+    """Keeps the slate under the ball, aiming with a random offset; launches by itself."""
+    if get(s, "stuck"):
+        return launch(s) if get(s, "flash") < FPS else s
+    target = get(s, "ball_x") + 0.5 - get(s, "aim") - SLATE / 2
+    slate = get(s, "slate")
+    move = max(-SLATE_SPEED, min(SLATE_SPEED, target - slate))
+    return put(s, slate=max(0.0, min(SIDE - SLATE, slate + move)))
+
+
+def player(s: Unit, left: bool, right: bool) -> Unit:
+    if left or right:
+        s = put(s, hold=HOLD, leftward=left)
+    hold = get(s, "hold")
+    if not hold:
+        return s
+    step = -SLATE_SPEED if get(s, "leftward") else SLATE_SPEED
+    return put(s, slate=max(0.0, min(SIDE - SLATE, get(s, "slate") + step)), hold=hold - 1)
+
+
+def finish(s: Unit, records: Unit) -> tuple:
+    """At the end of a game: update and save the records Unit."""
+    score, level = get(s, "score"), get(s, "level") + 1
+    if score <= RECORDS.get(records, "breaker_score"):
+        return s, records
+    records = RECORDS.set(records, breaker_score=score,
+                          breaker_level=max(level, RECORDS.get(records, "breaker_level")))
+    save_records(records)
+    return put(s, new_best=True), records
+
+
+def tick(game: tuple, keys: set):
+    s, blocks, sparks, records = game
+    screen = get(s, "screen")
+    if pressed(keys, "q", 27):
+        return None if screen == TITLE else new_game(records, True, get(s, "show"), TITLE)
+    if pressed(keys, "u"):
+        s = put(s, show=(get(s, "show") + 1) % 3)
+    if screen == TITLE:
+        if pressed(keys, " ", 10, 13):
+            return new_game(records, False, get(s, "show"))
+        if pressed(keys, "c"):
+            return new_game(records, True, get(s, "show"))
+        return (*physics(computer(s), blocks, sparks), records)
+    if screen in (OVER, WON):
+        if pressed(keys, " ", 10, 13):
+            return new_game(records, get(s, "auto"), get(s, "show"))
+        return s, blocks, sparks, records
+    if pressed(keys, "p"):
+        return put(s, screen=PLAYING if screen == PAUSED else PAUSED), blocks, sparks, records
+    if screen == PAUSED:
+        return s, blocks, sparks, records
+    if get(s, "auto"):
+        s = computer(s)
+    else:
+        s = player(s, pressed(keys, 260, "a"), pressed(keys, 261, "d"))   # KEY_LEFT, KEY_RIGHT
+        if get(s, "stuck") and pressed(keys, " ", 259):                   # space or KEY_UP
+            s = launch(s)
+    s, blocks, sparks = physics(s, blocks, sparks)
+    if get(s, "screen") in (OVER, WON) and not get(s, "auto"):
+        s, records = finish(s, records)
+    return s, blocks, sparks, records
+
+
+# ---------------------------------------------------------------------------
+# Drawing
+# ---------------------------------------------------------------------------
+
+def _templates() -> dict:
+    """Each kind of block as a branch template: 625 x 125 cells with a gap on the right and
+    below, a lighter top edge, and crumbling stages that keep fewer and fewer cells."""
+    high, wide = SCALE, 5 * SCALE
+    rows, cols = np.arange(high)[:, None], np.arange(wide)[None, :]
+    body = (cols < wide - 18) & (rows < high - 14)
+    edge = body & (rows < 16)
+    noise = np.random.default_rng(5).random((high, wide))
+    out = {}
+    for char, top in (*zip("12345", "ABCDE"), ("*", "*")):
+        image = np.full((high, wide), ord(" "), np.uint8)
+        image[body], image[edge] = ord(char), ord(top)
+        out[char] = branch_template(3, image)
+    for char, keep in (("a", 0.6), ("b", 0.32), ("c", 0.12)):
+        image = np.full((high, wide), ord(" "), np.uint8)
+        image[body & (noise < keep)] = ord(char)
+        out[char] = branch_template(3, image)
+    return out
+
+
+TEMPLATES = _templates()
+
+
+def draw_field(s: Unit, blocks: Unit, sparks: Unit) -> Unit:
+    """One frame: a depth-10 Unit of 3125 x 3125 cells."""
+    canvas = Canvas()
+    for i, (hp, spark) in enumerate(zip(blocks.values(), sparks.values())):
+        path = (i // 25, i // 5 % 5, i % 5)             # the blocks Unit's path is the field's prefix
+        if hp:                                          # a block is one branch: one slice of cells
+            canvas.branch(path, TEMPLATES["*" if spark >= 4 else str(hp)])
+        elif spark:                                     # a broken block crumbles away
+            canvas.branch(path, TEMPLATES["abc"[min(2, (5 - spark) // 2)]])
+    if not get(s, "stuck"):
+        canvas.disc(get(s, "trail2_x") + 0.5, get(s, "trail2_y") + 0.5, 0.2, "t")
+        canvas.disc(get(s, "trail_x") + 0.5, get(s, "trail_y") + 0.5, 0.3, "u")
+    slate = get(s, "slate")
+    canvas.rect(slate, SLATE_Y + 0.05, slate + SLATE, SLATE_Y + 0.45, "P")
+    canvas.disc(get(s, "ball_x") + 0.5, get(s, "ball_y") + 0.5, 0.45, "o")
+    return canvas.unit()
+
+
+HP_COLOURS = {"1": "cyan", "2": "green", "3": "yellow", "4": "magenta", "5": "red"}
+STYLE = {"o": ("██", "white", True), "u": ("▐▌", "yellow", False), "t": ("▐▌", "red", False),
+         "P": ("▀▀", "green", True),
+         "a": ("▓▓", "yellow", True), "b": ("▒▒", "yellow", False), "c": ("░░", "red", False)}
+TERMINAL = {"priority": " cbaABCDE12345*Ptuo", "minimum": {"P": 0.2}, "points": "otu"}  # see field_rows
+PIXELS = {"o": ("white", True, False), "u": ("yellow", False, True), "t": ("red", False, True),
+          "P": ("green", True, False), "*": ("white", True, False),
+          "a": ("yellow", True, False), "b": ("yellow", False, False), "c": ("red", False, True),
+          **{d: (c, False, False) for d, c in HP_COLOURS.items()},
+          **{e: (c, True, False) for e, c in zip("ABCDE", HP_COLOURS.values())}}
+
+
+def style(ch: str, x: int, y: int):
+    if ch in "ABCDE":
+        ch = "12345"["ABCDE".index(ch)]
+    if ch in HP_COLOURS:
+        return ("▆▆" if x % 5 < 4 else "▆ "), HP_COLOURS[ch], ch == "5"
+    if ch == "*":                                       # just hit
+        return ("▆▆" if x % 5 < 4 else "▆ "), "white", True
+    if ch in "abc" and x % 5 == 4:
+        text, colour, bold = STYLE[ch]
+        return text[0] + " ", colour, bold
+    return STYLE.get(ch, (ch * 2, None, False))
+
+
+def blocks_lines(blocks: Unit) -> list:
+    lines = ["blocks Unit · 125 cells", " row  hit points, · = gone"]
+    for y in range(FIRST_ROW, FIRST_ROW + len(LEVELS[0])):
+        values = [blocks.value(block_path(5 * c, y)) for c in range(5)]
+        lines.append(f"  {y:02d}  " + " ".join(str(v) if v else "·" for v in values))
+    return lines
+
+
+def draw(scr, game: tuple):
+    s, blocks, sparks, records = game
+    alert = get(s, "alert")
+    border = "blue"
+    if alert and alert // 4 % 2 == 0:
+        border = "red" if get(s, "alert_kind") == LOST else "green"
+    scr.field(draw_field(s, blocks, sparks), style, floor=False, border=border, colours=PIXELS, terminal=TERMINAL)
+    screen, level, lives = get(s, "screen"), get(s, "level"), get(s, "lives")
+    x = PANEL
+    scr.put(0, x, "U N I T   B R E A K E R", "yellow", True)
+    scr.big(2, x, f"{min(get(s, 'score'), 9999):04d}", "green")
+    scr.put(8, x, f"level {level + 1} of {len(LEVELS)}")
+    scr.put(9, x, "lives " + "■" * lives + "□" * (MAX_LIVES - lives), "red")
+    scr.put(10, x, f"blocks left {blocks_left(blocks)}")
+    speed = speed_for(s)
+    bar = round((speed - 0.4) / 0.45 * 16)
+    scr.put(11, x, "speed " + "▮" * bar + "▯" * (16 - bar), "red" if bar > 11 else "yellow")
+    scr.put(12, x, f"record {RECORDS.get(records, 'breaker_score')}", "green")
+    scr.put(14, x, "←/→ A/D move  space launch", "blue")
+    scr.put(15, x, "P pause  U units  Q menu", "blue")
+    show = get(s, "show")
+    if show == 1:
+        lines = unit_lines(s, STATE.size, f"state Unit · {STATE.size} cells")
+    elif show == 2:
+        lines = blocks_lines(blocks)
+    else:
+        lines = []
+    for i, line in enumerate(lines[:SIDE - 15]):
+        scr.put(17 + i, x, line, "cyan" if i == 0 else None)
+
+    record = RECORDS.get(records, "breaker_score")
+    new_best = ["", "NEW RECORD!"] if get(s, "new_best") else []
+    if screen == TITLE:
+        best = f"record {record} · level {RECORDS.get(records, 'breaker_level')}" if record else "no record yet"
+        scr.dialog(11, "U N I T   B R E A K E R", ["space play", "C     watch the computer", "Q     quit", "",
+                                                  best])
+    elif screen == PAUSED:
+        scr.dialog(12, "PAUSED", ["P     continue", "Q     menu"])
+    elif screen == OVER:
+        scr.dialog(11, "GAME OVER", [f"score {get(s, 'score')} · level {level + 1}", *new_best, "",
+                                     "space play again", "Q     menu"], "red")
+    elif screen == WON:
+        scr.dialog(11, "ALL FIVE LEVELS CLEARED!", [f"score {get(s, 'score')}",
+                                                    f"incl. {WIN_BONUS} per life left", *new_best, "",
+                                                    "space play again", "Q     menu"], "green")
+    elif get(s, "stuck") and get(s, "flash"):
+        cleared = get(s, "alert_kind") == CLEARED and get(s, "alert")
+        scr.dialog(13, f"LEVEL {level + 1}", [f"cleared! +{LEVEL_BONUS} per life" if cleared else "",
+                                              "" if get(s, "auto") else "space launch"])
+
+
+# ---------------------------------------------------------------------------
+
+def demo(frames: int, every: int) -> tuple:
+    """The computer plays without curses, printing every `every`th frame."""
+    s, blocks, sparks, _ = new_game(None, auto=True)
+    for frame in range(frames):
+        s, blocks, sparks = physics(computer(s), blocks, sparks)
+        if frame % every == 0:
+            rows = field_rows(draw_field(s, blocks, sparks), **TERMINAL)
+            print("\n".join("".join(c * 2 for c in row) for row in rows))
+            print(f"frame {frame}  level {get(s, 'level') + 1}  lives {get(s, 'lives')}  "
+                  f"score {get(s, 'score')}  blocks {blocks_left(blocks)}\n")
+        if get(s, "screen") != PLAYING:
+            break
+    outcome = {OVER: "game over", WON: "all levels cleared"}.get(get(s, "screen"), "stopped")
+    print(f"{outcome} after {frame + 1} frames: level {get(s, 'level') + 1}, score {get(s, 'score')}, "
+          f"lives {get(s, 'lives')}")
+    return s, blocks
+
+
+def cli():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--demo", type=int, nargs="?", const=30000, metavar="FRAMES",
+                   help="the computer plays, printed")
+    p.add_argument("--every", type=int, default=3000, help="with --demo: print every Nth frame")
+    p.add_argument("--fps", type=float, default=FPS)
+    args = p.parse_args()
+    if args.demo:
+        demo(args.demo, args.every)
+    else:
+        run(new_game(load_records(), True, screen=TITLE), tick, draw, args.fps)
+
+
+if __name__ == "__main__":
+    cli()

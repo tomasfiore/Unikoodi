@@ -31,6 +31,14 @@ attributions:
   TinyStories — Community Data License Agreement Sharing 1.0 (CDLA-Sharing-1.0)
     Eldan & Li (2023). https://huggingface.co/datasets/roneneldan/TinyStories
 
+  Lichess puzzle database — Creative Commons CC0 1.0 (public domain dedication)
+    https://database.lichess.org/#puzzles
+
+Chess game collections with no stated licence, downloaded for research by
+scripts/download_chess.py and used by the example Morphy engine (its book and weights are
+derived from them, so treat them as research-only): PGN Mentor (https://www.pgnmentor.com)
+and Tim Krabbé's "The Full Morphy" (https://timkr.home.xs4all.nl/ChessTutor/morphy.htm).
+
 Non-commercial sources, used only in the opt-in "research" licence mode
 (`unikoodi emotion train --licence research`); models trained that way must not be used
 commercially:

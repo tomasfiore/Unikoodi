@@ -134,9 +134,21 @@ A ~2 M-parameter character transformer whose position signal is each character's
 path. It reads one 125-character branch at a time and gives **every node** of a Unit
 probabilities for Plutchik's eight emotions (+ neutral), a colour `#RRGGBBAA` whose alpha is
 the emotional intensity, and the weight of each of eleven colours. Colour is inferred from
-the predicted emotions (by default through a fixed Plutchik-based mapping: anger red,
-anticipation orange, disgust purple, fear black, joy yellow, sadness blue, surprise white,
-trust green, neutral grey).
+the predicted emotions; by default every emotion has its own colour:
+
+| emotion | colour | | emotion | colour |
+|---|---|---|---|---|
+| anger | red `#E01E1E` | | sadness | midnight blue `#191970` |
+| anticipation | violet `#8F00FF` | | surprise | orange `#FF8C00` |
+| disgust | moss green `#8A9A5B` | | trust | calm green `#5DBB8A` |
+| fear | dark red `#8B0000` | | neutral | gray `#808080` |
+| joy | yellow `#FFD700` | | | |
+
+The table is `unikoodi.emotion.config.EMOTION_COLOURS`. The model's colour head has eleven
+outputs (the NRC lexicon's colours); a commercially trained model learns each emotion as one
+of them (`EMOTION_SLOTS`), and `palette()` shows each output in its emotion's colour — so the
+colours can be changed without retraining. Models trained with `--licence research` learned
+the NRC lexicon's real colours and keep them.
 
 ```bash
 unikoodi emotion train                 # language pretraining -> supervised -> REINFORCE (~3.5 h on CPU)
@@ -155,7 +167,8 @@ c.analyse_layers(Unit("…"))            # the reading after each transformer la
 ```
 
 It is trained on English and Finnish only; colours for other languages are marked
-unreliable. Expect modest accuracy (XED's own BERT baseline reaches macro-F1 ≈ 0.53).
+unreliable. Short neutral Wikipedia sentences (`--neutral-sentences`) and emotion-aware
+balancing of the smaller Finnish data keep it from reading plain Finnish as emotional. Expect modest accuracy (XED's own BERT baseline reaches macro-F1 ≈ 0.53).
 
 ## Viewer
 
@@ -172,6 +185,50 @@ author and filterable by language and copyright — and loads a book one 15 625-
 part (one full cube) at a time, with ◀ ▶ to page through it. Bookmarks:
 `?book=kalevala_fi.unit&part=2`, `?books` (open the picker), `?sample`, `?layer=0#1.3`.
 
+## Games
+
+Two small games in [`examples/`](examples/) show Units as live data: the playing field is a
+depth-10 Unit of 3125 × 3125 cells (9.8 million) drawn every frame, the game state is a Unit
+of typed cells (a position is five base-5 digits, so two positions *are* a path), and the
+score digits are Units of booleans. The game measures the field in 25 × 25 units of
+125 × 125 cells — one branch four levels down — and a terminal shows one character per unit.
+
+```bash
+python examples/unit_rally.py          # two paddles: 1 player vs the computer (5 levels) or 2 players
+python examples/unit_breaker.py        # a slate and a wall of blocks: 5 levels, up to 5 lives
+pip install "unikoodi[games]"          # pygame, for the graphical window:
+python examples/unit_arcade.py         # both games in a window, with real held keys
+```
+
+The window shows the field one level up (625 × 625: every fifth cell each way, a stride over
+the Unit's text) and `Z` opens a lens on the cells under the mouse at full resolution. A
+cell's index in the Unit is a row part plus a column part, so frames are drawn straight
+into Unit order in a few milliseconds.
+
+**Unit Chess** (`python examples/unit_chess.py`, or the window) keeps every position in one
+125-cell Unit: the 64 squares as characters, then typed cells for the side to move, castling
+rights, en-passant file and clocks; a move makes a new position Unit and a repetition is a
+repeated Unit. The rules are complete (checked by perft against the published counts), the
+computer plays at five strengths, and level 6 is **Paul Morphy**: an engine that opens with
+the moves Morphy chose in his own games and otherwise searches with an evaluation learned
+from 439 of his games (The Full Morphy plus PGN Mentor, de-duplicated) (`python examples/unit_morphy.py build`). Master
+games downloaded by `scripts/download_chess.py` can be replayed move by move. Press `H` for
+recommendations: the engine (or Morphy, after `A`) suggests three moves as numbered arrows,
+and you play one with `1`–`3` or make your own. `L` on the menu limits the advice: each
+player may ask the engine 5 times and Morphy 5 times a game, and each ask covers one move.
+
+The build also writes chess Units for the viewer (`unit_library/chess/`), each one a stack of
+25 × 25 × 25 cubes in which a 5 × 5 × 5 block is a 125-cell position Unit: **Morphy's games**
+(one cube per game, a block per position, in order), **the engine's master Unit** (its book:
+a block per position Morphy faced, with the move he chose; the learned weights in the
+header) and **all master games** as PGN text. Open them with **book…** in the viewer; the
+cube colours pieces, squares and typed cells.
+
+`U` shows the Units while you play. In Unit Breaker the blocks are a 125-cell Unit — the
+field's tree cut three levels down, one cell per block, and each block is the 625 × 125-cell
+branch under its path: one contiguous slice of the field. Records are kept in
+`~/.local/share/unikoodi/arcade.unit` (set `UNIKOODI_ARCADE` to move it).
+
 ## Data and licences
 
 `unikoodi` is MIT-licensed and ships code only. Its scripts download data under the data's
@@ -187,11 +244,13 @@ training is **commercially safe by default**:
 | FineWeb-Edu | ODC-By 1.0 | ✅ attribution | corpus tools |
 | TinyStories | CDLA-Sharing 1.0 | ✅ shared data keeps the licence | corpus tools |
 | OpenWebText | CC0 label, copyrighted pages | ⚠️ unclear | corpus tools (not training) |
+| Lichess puzzles | CC0 1.0 | ✅ | chess data (`scripts/download_chess.py`) |
+| PGN Mentor games, The Full Morphy | free downloads, no licence stated | ⚠️ unclear | chess replays, the Morphy engine (research) |
 | dair-ai/emotion | "educational and research purposes only" | ❌ | `--licence research` only |
 | NRC Colour / Emotion lexicons | non-commercial research | ❌ (commercial licence from NRC) | `--licence research` only |
 
 - `unikoodi emotion train` (licence mode `commercial`) uses only the ✅ sources; colours come
-  from the emotions through a fixed Plutchik-based mapping instead of the NRC lexicon.
+  from the emotions (`EMOTION_COLOURS`) instead of the NRC lexicon.
   `--licence research` adds dair-ai/emotion and the NRC lexicons — those weights are for
   non-commercial research only.
 - Every checkpoint records its licence mode, sources and `commercial_use` (read them with
@@ -214,6 +273,8 @@ src/unikoodi/
   emotion/       config, data, model, train, analyse                    [emotion]
   viewer/        server + static page                                   [viewer]
   cli.py         the `unikoodi` command
+examples/        games whose state and screen are Units: unit_rally.py, unit_breaker.py
+                 (terminal), unit_arcade.py (window, [games]), unitgame.py (shared)
 scripts/         dataset downloads
 tests/           unit tests (optional parts skip when their extra is missing)
 docs/            file format
@@ -226,7 +287,7 @@ python -m venv .venv && . .venv/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -e ".[dev]"
 python -m unittest discover -s tests -t .
-ruff check src tests scripts
+ruff check src tests scripts examples
 python -m build                # sdist + wheel in dist/
 ```
 

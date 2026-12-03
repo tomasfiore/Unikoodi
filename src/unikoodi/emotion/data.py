@@ -205,13 +205,87 @@ def neutral_prose(per_source: int, seed: int = 0, public_domain_only: bool = Fal
     return rows
 
 
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-ZÅÄÖ])")
+
+
+def sentences(text: str, low: int = 15, high: int = 125) -> list:
+    """Whole sentences of `low`..`high` characters, one paragraph line at a time."""
+    out = []
+    for para in text.split("\n"):
+        for s in _SENTENCE_END.split(para.strip()):
+            s = s.strip()
+            if low <= len(s) <= high and s[-1] in ".!?" and not s.startswith(("*", "|", "{")):
+                out.append(s)
+    return out
+
+
+def neutral_sentences(per_source: int, seed: int = 1) -> list:
+    """Single short encyclopedia sentences labelled neutral, from Simple English and Finnish
+    Wikipedia.
+
+    Paragraph openings (neutral_prose) are full 125-character windows, while the emotional
+    examples are short subtitle and comment lines, so a model trained on openings alone learns
+    "short = emotional": it called 32% of short Finnish Wikipedia sentences emotional. These
+    short neutral sentences break that shortcut. One random sentence per sampled article.
+    """
+    import random
+
+    from .. import paths
+    from ..corpus.reading import iter_articles
+
+    rng = random.Random(seed)
+    rows = []
+    for name, lang in (("simplewiki", "en"), ("fiwiki", "fi")):
+        unit = paths.units_dir() / "wikipedia" / f"{name}.unit"
+        if not unit.exists():
+            continue
+        count = sum(1 for _ in open(unit.with_suffix(".index.jsonl"), encoding="utf-8"))
+        wanted = set(rng.sample(range(count), min(per_source * 2, count)))
+        found = 0
+        for _, text in iter_articles(unit, wanted):
+            options = sentences(text.partition("\n\n")[2])
+            if options:
+                rows.append((rng.choice(options), labels_vector(["neutral"]), f"wikisent-{lang}"))
+                found += 1
+                if found >= per_source:
+                    break
+    return rows
+
+
+def balance_languages(train: list, cap: int = 5) -> list:
+    """Repeat Finnish training items so Finnish roughly matches English in size and in the
+    share of each emotion.
+
+    Each Finnish item is repeated by the language ratio (at most 3), more when it carries an
+    emotion Finnish has less of than English (joy, trust, ...), up to `cap` copies.
+    """
+    fi = [it for it in train if it["lang"] == "fi"]
+    en = [it for it in train if it["lang"] != "fi"]
+    if not fi or len(en) <= len(fi):
+        return train
+
+    def shares(items):
+        n = len(items)
+        return [sum(it["y"][k] for it in items) / n for k in range(len(LABELS))]
+
+    base = min(3, len(en) / len(fi))
+    en_share, fi_share = shares(en), shares(fi)
+    out = list(train)
+    for it in fi:
+        boost = max([en_share[k] / fi_share[k] for k, on in enumerate(it["y"])
+                     if on and fi_share[k] > 0] or [1.0])
+        copies = min(cap, round(base * max(1.0, boost)))
+        out += [it] * (copies - 1)
+    return out
+
+
 def emotion_colour_target(y: list) -> list:
-    """Colour distribution from emotion labels via EMOTION_COLOURS (no lexicon needed)."""
-    from .config import EMOTION_COLOURS
+    """Colour distribution from emotion labels via EMOTION_SLOTS (no lexicon needed)."""
+    from .config import EMOTION_SLOTS
     acc = [0.0] * len(COLOURS)
     for k, on in enumerate(y):
         if on:
-            acc[COLOUR_NAMES.index(EMOTION_COLOURS[LABELS[k]])] += 1.0
+            acc[COLOUR_NAMES.index(EMOTION_SLOTS[LABELS[k]])] += 1.0
     s = sum(acc)
     return [a / s for a in acc] if s else None
 
@@ -221,16 +295,19 @@ def language_of(src: str) -> str:
 
 
 def build_datasets(lex: ColourLexicon | None, limit: int | None = None, neutral_per_source: int = 0,
-                   balance: bool = False, licence: str = "research"):
+                   balance: bool = False, licence: str = "research", neutral_sentences_per_source: int = 0):
     """Train and validation items: {"text", "y" (9 labels), "src", "lang", "col" (11 colours or None)}.
 
     lex:                word-colour lexicon for colour targets; None = colours from the emotion
-                        labels (EMOTION_COLOURS), as "commercial" training does.
+                        labels (EMOTION_SLOTS), as "commercial" training does.
     licence:            "commercial" leaves out non-commercial sources (dair-ai/emotion) and
                         copyrighted books; "research" uses everything.
     neutral_per_source: add that many neutral prose openings per Wikipedia (see neutral_prose).
-    balance:            repeat Finnish training items until they roughly match English.
-    limit:              keep an evenly spread subset of each split, for quick test runs.
+    neutral_sentences_per_source: add that many short neutral Wikipedia sentences per language
+                        (see neutral_sentences).
+    balance:            repeat Finnish training items until they roughly match English in size and
+                        emotion mix (see balance_languages).
+    limit:            keep an evenly spread subset of each split, for quick test runs.
     """
     train, val = [], []
 
@@ -247,15 +324,13 @@ def build_datasets(lex: ColourLexicon | None, limit: int | None = None, neutral_
         add(load_dair("validation"), val)
     if neutral_per_source:
         add(neutral_prose(neutral_per_source, public_domain_only=licence == "commercial"))
+    if neutral_sentences_per_source:
+        add(neutral_sentences(neutral_sentences_per_source))
     if limit:
         train = train[::max(1, len(train) // limit)][:limit]
         val = val[::max(1, len(val) // max(1, limit // 5))][:max(1, limit // 5)]
     for item in train + val:  # after the limit: colour targets only for what is kept
         item["col"] = lex.target(item["text"]) if lex else emotion_colour_target(item["y"])
     if balance:
-        fi = [it for it in train if it["lang"] == "fi"]
-        en = len(train) - len(fi)
-        if fi and en > len(fi):
-            repeat = min(3, round(en / len(fi)))
-            train += fi * (repeat - 1)
+        train = balance_languages(train)
     return train, val

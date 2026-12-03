@@ -10,7 +10,7 @@ Thanks for helping. A few conventions keep the project easy to work on:
   bump its format number and keep reading the older one (`emotion/model.py:load` shows how).
 - **Tests next to features.** Add tests under `tests/`; tests for optional parts skip when
   their extra isn't installed. Run `python -m unittest discover -s tests -t .`.
-- **Lint:** `ruff check src tests scripts`.
+- **Lint:** `ruff check src tests scripts examples`.
 - **Data stays out of git.** Downloads, digested Units and models are regenerable and
   partly carry their own licences (see the README's Data section).
 

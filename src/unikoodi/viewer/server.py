@@ -29,7 +29,7 @@ import torch
 
 from .. import paths
 from ..emotion import UnitColourer
-from ..emotion.config import COLOURS, LABELS, LIB, METRICS, MODEL_DIR, WINDOW
+from ..emotion.config import LABELS, LIB, METRICS, MODEL_DIR, WINDOW
 from ..emotion.data import gutenberg_body
 from ..unit import HEADER_SIZE, Unit
 
@@ -123,7 +123,28 @@ def sample(chars: int = MAX_CHARS) -> dict:
 
 
 BOOKS = UNIT_LIBRARY / "books"
+CHESS = UNIT_LIBRARY / "chess"        # chess Units (examples/unit_morphy.py): ids start with "chess/"
 _book_cache: dict = {}  # path -> (mtime, text); one book at a time is plenty
+
+
+def _library_path(book_id: str) -> Path:
+    """The .unit file an id names, only inside unit_library/books or unit_library/chess."""
+    root, rel = (CHESS, book_id[6:]) if book_id.startswith("chess/") else (BOOKS, book_id)
+    path = (root / rel).resolve()
+    if path.suffix != ".unit" or root.resolve() not in path.parents or not path.exists():
+        raise ValueError("no such book")
+    return path
+
+
+def _part_titles(path: Path) -> list:
+    """Titles per cube from a sibling .index.jsonl whose entries are whole parts, if any."""
+    index = path.with_suffix(".index.jsonl")
+    if not index.exists():
+        return []
+    entries = [json.loads(line) for line in index.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not entries or any(e.get("length") != MAX_CHARS for e in entries):
+        return []
+    return [e.get("title", "") for e in entries]
 
 
 def books() -> list:
@@ -142,14 +163,21 @@ def books() -> list:
             "length": header["length"],
             "parts": max(1, -(-header["length"] // MAX_CHARS)),
         })
+    for path in sorted(CHESS.glob("*.unit")) if CHESS.exists() else []:
+        header = Unit.peek(path)
+        extra = header["extra"]
+        out.append({
+            "id": "chess/" + path.name, "title": extra.get("title") or path.stem,
+            "authors": f'{extra.get("games", "")} games' if extra.get("games") else "",
+            "language": "chess", "era": extra.get("kind", ""), "copyright": "research use",
+            "length": header["length"], "parts": max(1, -(-header["length"] // MAX_CHARS)),
+        })
     return out
 
 
 def book_part(book_id: str, part: int) -> dict:
     """Part `part` (0-based) of a book: MAX_CHARS characters, so it fills one cube."""
-    path = (BOOKS / book_id).resolve()
-    if path.suffix != ".unit" or BOOKS.resolve() not in path.parents or not path.exists():
-        raise ValueError("no such book")
+    path = _library_path(book_id)
     mtime = path.stat().st_mtime
     cached = _book_cache.get(str(path))
     if not cached or cached[0] != mtime:
@@ -159,8 +187,11 @@ def book_part(book_id: str, part: int) -> dict:
     parts = max(1, -(-len(text) // MAX_CHARS))
     part = max(0, min(parts - 1, part))
     extra = Unit.peek(path)["extra"]
+    titles = _part_titles(path)
     return {"id": book_id, "title": (extra.get("title") or path.stem).split("\n")[0],
             "part": part, "parts": parts, "start": part * MAX_CHARS,
+            "part_title": titles[part] if part < len(titles) else "",
+            "chess": book_id.startswith("chess/"),
             "text": text[part * MAX_CHARS:(part + 1) * MAX_CHARS]}
 
 
@@ -194,7 +225,7 @@ def analyse(text: str, name: str) -> dict:
         "guesses": eager,  # otherwise the page asks /api/guesses per 125-character window
         "layers": layers + [final],
         "labels": LABELS,
-        "colours": COLOURS,
+        "colours": dict(c.palette),
         "thresholds": c.thresholds,
     }
 
