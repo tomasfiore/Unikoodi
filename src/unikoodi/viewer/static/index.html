@@ -80,6 +80,17 @@
   .filebtn { font: inherit; padding: .35rem .7rem; border-radius: 7px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
   .filebtn:focus-within { outline: 2px solid var(--accent); }
   .cubewrap.drop { outline: 3px dashed var(--accent); outline-offset: -6px; }
+  dialog#bookDialog { width: min(860px, 94vw); max-height: 86vh; border: 1px solid var(--line); border-radius: 12px; padding: 1rem; }
+  dialog#bookDialog::backdrop { background: #0005; }
+  .bookhead { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+  .bookhead input { flex: 1; min-width: 12rem; font: inherit; padding: .35rem .6rem; border: 1px solid var(--line); border-radius: 7px; }
+  .booklist { list-style: none; padding: 0; margin: 0; max-height: 64vh; overflow: auto; border-top: 1px solid var(--line); }
+  .booklist li { display: grid; grid-template-columns: 2.6rem 1fr auto; gap: .6rem; padding: .45rem .3rem; border-bottom: 1px solid var(--line); cursor: pointer; align-items: baseline; }
+  .booklist li:hover, .booklist li:focus { background: #f0f3ff; outline: none; }
+  .booklist .lang { font: 600 12px ui-monospace, monospace; color: var(--muted); }
+  .booklist .meta { font-size: 12px; color: var(--muted); text-align: right; white-space: nowrap; }
+  .booknav { display: inline-flex; gap: .3rem; align-items: center; font-size: 13px; }
+  .booknav button { padding: .15rem .5rem; }
   .cubetip { position: absolute; pointer-events: none; background: #1d1d1fe6; color: #fff; font: 12px/1.4 ui-monospace, monospace; padding: .35rem .5rem; border-radius: 6px; white-space: pre; transform: translate(12px, 12px); }
   .legend { display: flex; gap: .8rem; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
   @media (max-width: 1000px) { main { grid-template-columns: 1fr; } .tiles { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); } }
@@ -92,6 +103,20 @@
   <span class="grow"></span>
   <span class="muted" style="font-size:12px"><kbd>0</kbd>–<kbd>4</kbd> enter child · <kbd>Backspace</kbd> up · <kbd>←</kbd><kbd>→</kbd> siblings · <kbd>[</kbd><kbd>]</kbd> layers</span>
 </header>
+<dialog id="bookDialog" aria-label="Choose a book">
+  <div class="bookhead">
+    <b>Library</b>
+    <input id="bookSearch" type="search" placeholder="Search title or author" aria-label="Search books">
+    <select id="bookLang" aria-label="Language"><option value="">all languages</option></select>
+    <select id="bookRights" aria-label="Copyright">
+      <option value="">any copyright</option>
+      <option value="public domain">public domain only</option>
+    </select>
+    <button id="bookClose">close</button>
+  </div>
+  <div class="muted" id="bookCount" style="font-size:12px;margin:.3rem 0"></div>
+  <ul id="bookList" class="booklist"></ul>
+</dialog>
 <main>
   <div>
     <section>
@@ -101,6 +126,12 @@
         <select id="ckpt" aria-label="Model checkpoint"></select>
         <button class="primary" id="go">Analyse</button>
         <button id="sample" title="Load a random 15 625-character stretch of Wikipedia: fills the whole cube">random Wikipedia</button>
+        <button id="bookBtn" title="Choose a book from the library">book…</button>
+        <span id="bookNav" class="booknav" hidden>
+          <button id="bookPrev" title="Previous part">◀</button>
+          <span id="bookPart"></span>
+          <button id="bookNext" title="Next part">▶</button>
+        </span>
         <label class="chk"><input type="checkbox" id="follow" checked> follow live training</label>
         <span class="muted" id="unitInfo"></span>
         <span class="err" id="err"></span>
@@ -666,6 +697,61 @@ async function loadPicture(file) {
   }
 }
 
+// ---------- books from the library ----------
+const library = { books: null, current: null };   // current: {id, title, part, parts}
+
+async function openBooks() {
+  if (!library.books) {
+    library.books = await (await fetch('/api/books')).json();
+    const langs = [...new Set(library.books.map(b => b.language))].sort();
+    $('bookLang').append(...langs.map(l => h('option', { value: l }, `${l} (${library.books.filter(b => b.language === l).length})`)));
+  }
+  renderBooks();
+  $('bookDialog').showModal();
+  $('bookSearch').focus();
+}
+
+function renderBooks() {
+  const q = $('bookSearch').value.trim().toLowerCase(), lang = $('bookLang').value, rights = $('bookRights').value;
+  const shown = library.books.filter(b => (!lang || b.language === lang) && (!rights || b.copyright === rights)
+    && (!q || `${b.title} ${b.authors}`.toLowerCase().includes(q)));
+  $('bookCount').textContent = `${shown.length} of ${library.books.length} books`;
+  $('bookList').replaceChildren(...shown.map(b => {
+    const li = h('li', { tabindex: 0 },
+      h('span', { class: 'lang' }, b.language),
+      h('span', {}, h('b', {}, b.title), b.authors ? h('span', { class: 'muted' }, ` — ${b.authors}`) : null),
+      h('span', { class: 'meta' }, `${[b.era, b.copyright].filter(Boolean).join(' · ')} · ${(b.length / 1000).toFixed(0)}k chars · ${b.parts} part${b.parts > 1 ? 's' : ''}`));
+    li.onclick = () => { $('bookDialog').close(); loadBook(b.id, 0); };
+    li.onkeydown = e => { if (e.key === 'Enter') li.onclick(); };
+    return li;
+  }));
+}
+
+async function loadBook(id, part) {
+  $('err').textContent = '';
+  try {
+    const res = await fetch(`/api/book?id=${encodeURIComponent(id)}&part=${part}`);
+    const b = await res.json();
+    if (!res.ok) throw new Error(b.error || res.statusText);
+    library.current = b;
+    $('text').value = b.text;
+    $('bookPart').textContent = `${b.title.slice(0, 40)} · part ${b.part + 1} of ${b.parts}`;
+    $('bookNav').hidden = false;
+    $('bookPrev').disabled = b.part === 0;
+    $('bookNext').disabled = b.part >= b.parts - 1;
+    await analyse(false);
+  } catch (e) { $('err').textContent = e.message; }
+}
+
+$('bookBtn').onclick = openBooks;
+$('bookClose').onclick = () => $('bookDialog').close();
+$('bookSearch').oninput = renderBooks;
+$('bookLang').onchange = renderBooks;
+$('bookRights').onchange = renderBooks;
+$('bookPrev').onclick = () => library.current && loadBook(library.current.id, library.current.part - 1);
+$('bookNext').onclick = () => library.current && loadBook(library.current.id, library.current.part + 1);
+$('text').addEventListener('input', () => { $('bookNav').hidden = true; library.current = null; });
+
 // ---------- data ----------
 async function analyse(keepPath = false) {
   const text = $('text').value;
@@ -800,6 +886,7 @@ $('sample').onclick = async () => {
   try {
     const s = await (await fetch('/api/sample')).json();
     $('text').value = s.text;
+    $('bookNav').hidden = true; library.current = null;
     await analyse(false);
     $('unitInfo').textContent += ` · from ${s.source}`;
   } catch (e) { $('err').textContent = e.message; }
@@ -841,7 +928,12 @@ window.addEventListener('resize', loadStatus);
 (async () => {
   await loadCheckpoints();
   loadStatus();
-  if ($('ckpt').value && new URLSearchParams(location.search).has('sample')) {
+  const params = new URLSearchParams(location.search);
+  if ($('ckpt').value && params.has('book')) {
+    await loadBook(params.get('book'), +(params.get('part') || 0));
+  } else if (params.has('books')) {
+    openBooks();
+  } else if ($('ckpt').value && params.has('sample')) {
     $('sample').click();
   } else if ($('ckpt').value) {
     const wanted = pathFromHash();

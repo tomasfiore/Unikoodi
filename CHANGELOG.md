@@ -23,7 +23,9 @@ First public version.
   (masked-group pretraining, supervised emotions + colours, REINFORCE), exact resume,
   versioned checkpoints, per-node and per-layer analysis.
 - `unikoodi viewer`: local web viewer with tree traversal, layer-by-layer "thinking",
-  live training charts and a 25 × 25 × 25 cube for text and pictures.
+  live training charts and a 25 × 25 × 25 cube for text and pictures; a book picker
+  (search, language and copyright filters) that pages through any book in
+  `unit_library/books/` one 15 625-character part at a time.
 - `unikoodi` command line.
 - Commercially safe by default: `unikoodi.licences` records every data source's licence;
   emotion training uses only commercially usable data (GoEmotions, XED, public-domain books,

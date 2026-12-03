@@ -167,6 +167,11 @@ Traverse any Unit node by node; step through the model's layers; see which chara
 attends to and what it guesses for hidden groups; follow training live; and view a
 depth-6 Unit — text or a picture — as a 25 × 25 × 25 cube.
 
+**book…** opens the library — every book in `unit_library/books/`, searchable by title or
+author and filterable by language and copyright — and loads a book one 15 625-character
+part (one full cube) at a time, with ◀ ▶ to page through it. Bookmarks:
+`?book=kalevala_fi.unit&part=2`, `?books` (open the picker), `?sample`, `?layer=0#1.3`.
+
 ## Data and licences
 
 `unikoodi` is MIT-licensed and ships code only. Its scripts download data under the data's

@@ -8,6 +8,8 @@ Endpoints (JSON, gzip when the browser accepts it):
     GET  /api/status        training events from models/metrics.jsonl and whether training runs
     GET  /api/sample        {"text", "source"}: a random 15625-character stretch of a digested
                             Wikipedia Unit (unit_library/wikipedia/), else of a book
+    GET  /api/books         every book in unit_library/books/: id, title, language, era, copyright
+    GET  /api/book?id=&part= one 15625-character part of a book
     POST /api/analyse       {"text", "checkpoint"} -> the Unit's tree per layer, plus focus and guesses
     POST /api/image?mode=   raw picture bytes -> {"text", "colours"}: a 125 x 125 picture Unit
 """
@@ -78,7 +80,7 @@ def checkpoints() -> list:
 def _alive(pid) -> bool:
     try:
         cmd = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
-        return b"emotion_color.py" in cmd and b"train" in cmd
+        return b"train" in cmd and (b"emotion_color.py" in cmd or b"unikoodi" in cmd)
     except (OSError, ValueError, TypeError):
         return False
 
@@ -118,6 +120,48 @@ def sample(chars: int = MAX_CHARS) -> dict:
     start = text.find(boundary)
     text = text[start + len(boundary) if start >= 0 else 0:]
     return {"text": text[:chars].rstrip(), "source": path.stem}
+
+
+BOOKS = UNIT_LIBRARY / "books"
+_book_cache: dict = {}  # path -> (mtime, text); one book at a time is plenty
+
+
+def books() -> list:
+    """Every digested book: id (path under unit_library/books), title, language, era, size."""
+    out = []
+    for path in sorted(BOOKS.rglob("*.unit")):
+        header = Unit.peek(path)
+        extra = header["extra"]
+        out.append({
+            "id": path.relative_to(BOOKS).as_posix(),
+            "title": (extra.get("title") or path.stem).split("\n")[0],
+            "authors": (extra.get("authors") or extra.get("author") or "").split(";")[0],
+            "language": {"English": "en", "Finnish": "fi"}.get(extra.get("language", ""), extra.get("language", "")),
+            "era": extra.get("era") or "",
+            "copyright": extra.get("copyright", ""),
+            "length": header["length"],
+            "parts": max(1, -(-header["length"] // MAX_CHARS)),
+        })
+    return out
+
+
+def book_part(book_id: str, part: int) -> dict:
+    """Part `part` (0-based) of a book: MAX_CHARS characters, so it fills one cube."""
+    path = (BOOKS / book_id).resolve()
+    if path.suffix != ".unit" or BOOKS.resolve() not in path.parents or not path.exists():
+        raise ValueError("no such book")
+    mtime = path.stat().st_mtime
+    cached = _book_cache.get(str(path))
+    if not cached or cached[0] != mtime:
+        _book_cache.clear()
+        cached = _book_cache[str(path)] = (mtime, Unit.load(path, verify=False).text)
+    text = cached[1]
+    parts = max(1, -(-len(text) // MAX_CHARS))
+    part = max(0, min(parts - 1, part))
+    extra = Unit.peek(path)["extra"]
+    return {"id": book_id, "title": (extra.get("title") or path.stem).split("\n")[0],
+            "part": part, "parts": parts, "start": part * MAX_CHARS,
+            "text": text[part * MAX_CHARS:(part + 1) * MAX_CHARS]}
 
 
 def _slim(node: dict) -> dict:
@@ -210,6 +254,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(status())
         elif self.route == "/api/sample":
             self._json(sample())
+        elif self.route == "/api/books":
+            self._json(books())
+        elif self.route == "/api/book":
+            q = parse_qs(urlsplit(self.path).query)
+            try:
+                self._json(book_part(q.get("id", [""])[0], int(q.get("part", ["0"])[0])))
+            except ValueError as e:
+                self._json({"error": str(e)}, 404)
         else:
             self._json({"error": "not found"}, 404)
 
