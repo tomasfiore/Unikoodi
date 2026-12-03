@@ -50,6 +50,12 @@ First public version.
   for the viewer's cube (Morphy's games, the engine's book, the master games) and a
   "characters (chess)" cube colouring; move recommendations (H) in the chess game, and a
   limited-advice mode (L on the menu: each player may ask the engine and Morphy 5 times a game).
+- `examples/unit_cubes.py`: two depth-6 Unit cubes interacting live across a shared face
+  (3D cellular automaton with competing species and a tide), pygame window or headless.
+- Emotion training: BRIGHTER English (SemEval-2025 Task 11, CC BY 4.0) as a commercially
+  usable source; per-item label masks so labels a dataset does not annotate are left out
+  of the loss, the RL reward, F1 and threshold tuning.
+- `docs/unit-vm.md`: architecture plan for a virtual machine whose state is one Unit.
 - Book copyright status (`public domain` / `us only` / `copyrighted`) from every author's and
   translator's death year and Gutenberg's COPYRIGHTED marker; the world-books downloader
   fetches only life+70 public-domain books by default. NOTICE file with attributions.

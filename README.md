@@ -86,7 +86,8 @@ with UnitWriter("big.unit", extra={"source": "my corpus"}) as w:
         w.write(piece)                      # stream text of any size
 ```
 
-The format is specified in [docs/unit-format.md](docs/unit-format.md).
+The format is specified in [docs/unit-format.md](docs/unit-format.md). A virtual machine
+whose whole state is one Unit is planned in [docs/unit-vm.md](docs/unit-vm.md).
 
 ### Pictures
 
@@ -168,7 +169,10 @@ c.analyse_layers(Unit("…"))            # the reading after each transformer la
 
 It is trained on English and Finnish only; colours for other languages are marked
 unreliable. Short neutral Wikipedia sentences (`--neutral-sentences`) and emotion-aware
-balancing of the smaller Finnish data keep it from reading plain Finnish as emotional. Expect modest accuracy (XED's own BERT baseline reaches macro-F1 ≈ 0.53).
+balancing of the smaller Finnish data keep it from reading plain Finnish as emotional.
+BRIGHTER (SemEval-2025) adds human-labelled English for anger, fear, joy, sadness and
+surprise; datasets that leave labels out carry a label mask, so missing labels are neither
+trained nor scored as absent. Expect modest accuracy (XED's own BERT baseline reaches macro-F1 ≈ 0.53).
 
 ## Viewer
 
@@ -224,6 +228,12 @@ a block per position Morphy faced, with the move he chose; the learned weights i
 header) and **all master games** as PGN text. Open them with **book…** in the viewer; the
 cube colours pieces, squares and typed cells.
 
+**Unit Cubes** (`python examples/unit_cubes.py`) puts two 25 × 25 × 25 cubes — two depth-6
+Units in the viewer's layout — face to face: every tick a 3D cellular automaton reads both
+Units and writes two new ones, two species fight across the shared face, and a slow tide
+sweeps the border from one cube into the other. Rotate, peel layers off, uncouple the
+cubes or drop invaders in, and watch the Units' distance and level similarity live.
+
 `U` shows the Units while you play. In Unit Breaker the blocks are a 125-cell Unit — the
 field's tree cut three levels down, one cell per block, and each block is the 625 × 125-cell
 branch under its path: one contiguous slice of the field. Records are kept in
@@ -239,6 +249,7 @@ training is **commercially safe by default**:
 |---|---|---|---|
 | GoEmotions | Apache 2.0 | ✅ keep the notice | default training |
 | XED (en, fi) | CC BY 4.0 | ✅ attribution | default training |
+| BRIGHTER (English) | CC BY 4.0 | ✅ attribution | default training |
 | Project Gutenberg books | public domain (US) | ✅ if every author **and translator** died > 70 years ago | default training (only those) |
 | Wikipedia | CC BY-SA 4.0 | ✅ redistributed text keeps CC BY-SA | default training (neutral prose) |
 | FineWeb-Edu | ODC-By 1.0 | ✅ attribution | corpus tools |
@@ -277,7 +288,7 @@ examples/        games whose state and screen are Units: unit_rally.py, unit_bre
                  (terminal), unit_arcade.py (window, [games]), unitgame.py (shared)
 scripts/         dataset downloads
 tests/           unit tests (optional parts skip when their extra is missing)
-docs/            file format
+docs/            file format, Unit VM plan
 ```
 
 ## Development
