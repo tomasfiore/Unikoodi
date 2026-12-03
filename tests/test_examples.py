@@ -15,6 +15,7 @@ EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 sys.path.insert(0, str(EXAMPLES))
 
 import unit_breaker  # noqa: E402
+import unit_cubes  # noqa: E402
 import unit_rally  # noqa: E402
 import unitgame  # noqa: E402
 
@@ -154,3 +155,29 @@ class BreakerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CubesTests(unittest.TestCase):
+    def setUp(self):
+        self.rng = numpy.random.default_rng(7)
+
+    def test_cube_is_a_depth6_unit_in_the_viewer_layout(self):
+        a, _ = unit_cubes.seed(self.rng)
+        self.assertEqual(a.depth(), 6)
+        grid = unit_cubes.to_grid(a)
+        self.assertEqual(unit_cubes.to_unit(grid), a)                  # grid <-> Unit round trip
+        x, y, z = 5 * 1 + 3, 5 * 2 + 4, 5 * 0 + 1                    # path 1.2.0.3.4.1
+        self.assertEqual(a.get((1, 2, 0, 3, 4, 1)) == "a", grid[x, y, z] == unit_cubes.A)
+
+    def test_coupled_cubes_trade_cells_and_uncoupled_do_not(self):
+        a, b = unit_cubes.seed(self.rng)
+        crossed = 0
+        for t in range(120):
+            a, b, crossed = unit_cubes.step(a, b, True, self.rng, 60 + t)    # A's tide first
+        self.assertGreater(crossed, 0)
+        self.assertEqual((a.depth(), b.depth()), (6, 6))
+        a, b = unit_cubes.seed(self.rng)
+        for t in range(60):
+            a, b, crossed = unit_cubes.step(a, b, False, self.rng, 60 + t)
+        self.assertEqual(crossed, 0)
+        self.assertEqual(b.text.count("a") + a.text.count("b"), 0)
