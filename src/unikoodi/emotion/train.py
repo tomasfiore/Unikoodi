@@ -15,15 +15,19 @@ import math
 import os
 import random
 import time
+from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .. import cells as _cells
 from ..licences import commercial_use, describe
 from ..unit import BRANCH
-from .config import COLOURS, EMOTIONS, FINAL, LABELS, LICENCE_SOURCES, LIVE, METRICS, MODEL_DIR, SEGMENT, WINDOW
+from . import faces
+from .config import COLOURS, EMOTIONS, FINAL, LABELS, LICENCE_SOURCES, LIVE, METRICS, MODEL_DIR, WINDOW
 from .data import ColourLexicon, build_datasets, load_books
-from .model import FORMAT, MASK, PAD, SPECIALS, CharVocab, EmotionColourModel, atomic_save, load, save
+from .model import FORMAT, PAD, SPECIALS, UNK, EmotionColourModel, Vocab, atomic_save, load, save
 
 RESUME = MODEL_DIR / "resume.pt"
 STAGES = ["pretrain", "sft", "rl"]
@@ -149,26 +153,44 @@ def _optimise(opt, model, loss, lr=None):
 
 
 def plan_batches(items, batch: int, shuffle: bool) -> list:
-    """Index lists for one pass over `items`, grouping similar lengths into the same batch."""
+    """Index lists for one pass over `items`: texts grouped with texts of similar length, faces
+    with faces (a batch is one kind of input)."""
     order = list(range(len(items)))
     if shuffle:
         random.shuffle(order)
     groups = []
     pool = batch * 50
-    for i in range(0, len(order), pool):
-        part = sorted(order[i:i + pool], key=lambda j: len(items[j]["text"]))
+    texts = [j for j in order if "face" not in items[j]]
+    faces = [j for j in order if "face" in items[j]]
+    for i in range(0, len(texts), pool):
+        part = sorted(texts[i:i + pool], key=lambda j: len(items[j]["text"]))
         groups += [part[k:k + batch] for k in range(0, len(part), batch)]
+    groups += [faces[k:k + batch] for k in range(0, len(faces), batch)]
     if shuffle:
         random.shuffle(groups)
     return groups
 
 
-def make_batch(items, idx, vocab):
-    """Tensors for one batch, trimmed to the fewest 25-character branches that fit."""
+def item_words(item) -> list:
+    """An item's text as the word cells the model reads (one window at most), cached."""
+    words = item.get("words")
+    if words is None:
+        words = item["words"] = _cells.tokenize(item["text"])[:WINDOW]
+    return words
+
+
+_AUGMENT = np.random.default_rng(0)
+
+
+def make_batch(items, idx, vocab, augment: bool = False):
+    """Tensors for one batch: words trimmed to the fewest 25-word branches that fit, or faces as
+    picture-Unit tokens (with `augment`, mirrored, shifted and re-lit at random)."""
     chunk = [items[j] for j in idx]
-    longest = max(min(len(it["text"]), WINDOW) for it in chunk)
-    L = max(SEGMENT, math.ceil(longest / SEGMENT) * SEGMENT)
-    ids = torch.tensor([vocab.encode_window(it["text"])[:L] for it in chunk])
+    if "face" in chunk[0]:
+        pictures = np.stack([it["face"] for it in chunk])
+        ids = faces.tokens(faces.augment(pictures, _AUGMENT) if augment else pictures)
+    else:
+        ids = vocab.batch([item_words(it) for it in chunk])
     y = torch.tensor([it["y"] for it in chunk])
     col = torch.tensor([it["col"] or [0.0] * len(COLOURS) for it in chunk])
     has_col = torch.tensor([it["col"] is not None for it in chunk])
@@ -180,15 +202,15 @@ def label_mask(items) -> torch.Tensor:
     return torch.tensor([it.get("m") or [1.0] * len(LABELS) for it in items])
 
 
-def batches(items, vocab, batch, shuffle, with_index=False):
+def batches(items, vocab, batch, shuffle, with_index=False, augment=False):
     for idx in plan_batches(items, batch, shuffle):
-        b = make_batch(items, idx, vocab)
+        b = make_batch(items, idx, vocab, augment)
         yield (*b, idx) if with_index else b
 
 
 def endless_batches(items, vocab, batch):
     while True:
-        yield from batches(items, vocab, batch, True)
+        yield from batches(items, vocab, batch, True, augment=True)
 
 
 @torch.no_grad()
@@ -242,7 +264,7 @@ def evaluate(model, val, vocab, thresholds=None):
         false = (probs[idx, :len(EMOTIONS)] >= 0.5).any(-1).float()
         report["false_emotion_on_neutral"] = false.mean().item()
         for lang in ("en", "fi"):  # the same per language: the bias the colours must not have
-            mine = torch.tensor([val[i]["lang"] == lang for i in neutral])
+            mine = torch.tensor([val[i].get("lang") == lang for i in neutral])
             if mine.any():
                 report[f"false_emotion_on_neutral_{lang}"] = false[mine].mean().item()
     with_col = [i for i, it in enumerate(val) if it["col"] is not None]
@@ -259,10 +281,13 @@ def evaluate(model, val, vocab, thresholds=None):
 
 def pretrain(model, vocab, books, extra_texts, steps: int, batch: int = 64, lr: float = 5e-4,
              state=None, checkpoint=None, resume_every: int = 250):
-    """Masked-group language modelling: hide whole 5-character leaf lists and predict them."""
+    """Masked-group language modelling: hide whole 5-word leaf lists and predict their words.
+
+    Words outside the vocabulary of guessable words are hidden too but not scored.
+    """
     print(f"[pretrain] {steps} steps, batch {batch}" + (f", resuming after step {state['step']}" if state else ""))
     progress = Progress("pretrain", steps, model, vocab, resumed=state is not None)
-    corpus = [b for b in books if len(b) > WINDOW] + [" ".join(extra_texts)]
+    corpus = [w for w in map(_cells.tokenize, books + [" ".join(extra_texts)]) if len(w) > WINDOW]
     weights = [len(b) for b in corpus]
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
     start = 0
@@ -275,14 +300,17 @@ def pretrain(model, vocab, books, extra_texts, steps: int, batch: int = 64, lr: 
         for src in random.choices(corpus, weights, k=batch):
             n = WINDOW if random.random() < 0.7 else random.randint(8, WINDOW)
             i = random.randrange(0, len(src) - n)
-            rows.append(vocab.encode_window(src[i:i + n]))
-        ids = torch.tensor(rows)
+            rows.append(src[i:i + n])
+        ids = vocab.batch(rows, WINDOW)
+        targets = torch.tensor([[vocab.target(w) for w in r] + [PAD] * (WINDOW - len(r)) for r in rows])
         group_mask = torch.rand(batch, WINDOW // BRANCH) < 0.12
         hidden = group_mask.repeat_interleave(BRANCH, 1) | (torch.rand(batch, WINDOW) < 0.04)
-        hidden &= ids != PAD
-        if hidden.any():
-            h, _ = model.encoder(ids.masked_fill(hidden, MASK))
-            loss = F.cross_entropy(model.lm_head(h[hidden]), ids[hidden])
+        hidden &= targets != PAD
+        scored = hidden & (targets != UNK)
+        if scored.any():
+            h, _ = model.encoder(ids.masked_fill(hidden.unsqueeze(-1), PAD)
+                                 + hidden.unsqueeze(-1) * torch.tensor(Vocab.MASK_ROW))
+            loss = F.cross_entropy(model.lm_head(h[scored]), targets[scored])
             _optimise(opt, model, loss, _lr(step, steps, lr))
             progress.step(step, loss=loss.item())
         if checkpoint and (step + 1) % resume_every == 0 and step + 1 < steps:
@@ -315,7 +343,7 @@ def sft(model, vocab, train, val, epochs: int, batch: int = 64, lr: float = 3e-4
             plan, first = plan_batches(train, batch, True), 0
         model.train()
         for b in range(first, len(plan)):
-            ids, y, col, has_col, m = make_batch(train, plan[b], vocab)
+            ids, y, col, has_col, m = make_batch(train, plan[b], vocab, augment=True)
             emo, c = model(ids)
             bce = F.binary_cross_entropy_with_logits(emo, y, pos_weight=pos_weight, reduction="none")
             loss = (bce * m).sum() / m.sum().clamp(min=1)          # unknown labels: no loss
@@ -406,7 +434,7 @@ def rl(model, vocab, train, val, steps: int, batch: int = 64, lr: float = 2e-5,
 # ---------------------------------------------------------------------------
 
 def _model_from(point: dict):
-    vocab = CharVocab(point["vocab"])
+    vocab = Vocab(point["vocab"], point["words"])
     model = EmotionColourModel(**point["config"])
     model.load_state_dict(point["model"])
     return model, vocab
@@ -415,7 +443,8 @@ def _model_from(point: dict):
 def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3, rl_steps: int = 1000,
         dim: int = 192, layers: int = 4, heads: int = 4, threads: int = 0, seed: int = 0,
         limit: int | None = None, resume: bool = False, neutral_per_source: int = 6000,
-        balance: bool = True, licence: str = "commercial", neutral_sentences: int = 8000):
+        balance: bool = True, licence: str = "commercial", neutral_sentences: int = 8000,
+        pictures: bool = False, pretrained: str | None = None):
     """Train from `start` ("pretrain", "sft" or "rl") to the final checkpoint.
 
     Later stages reuse the checkpoint the previous stage saved in MODEL_DIR.
@@ -424,11 +453,15 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
     `licence` "commercial" (default) trains only on commercially usable data, with colours
     from the emotion labels; "research" adds dair-ai/emotion and the NRC lexicons, whose
     terms forbid commercial use. Every checkpoint records the sources and what they allow.
+    `pictures` also trains on the faces the licence allows (a research model).
+    `pretrained` starts the emotion stages from that pretraining checkpoint (start="sft"), so
+    two models can share one pretraining; the vocabulary then comes from it.
     """
     settings = dict(start=start, pretrain_steps=pretrain_steps, sft_epochs=sft_epochs,
                     rl_steps=rl_steps, dim=dim, layers=layers, heads=heads, threads=threads,
                     seed=seed, limit=limit, neutral_per_source=neutral_per_source, balance=balance,
-                    licence=licence, neutral_sentences=neutral_sentences)
+                    licence=licence, neutral_sentences=neutral_sentences, pictures=pictures,
+                    pretrained=pretrained)
     point = None
     if resume:
         if not RESUME.exists():
@@ -447,9 +480,10 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
           f"{'allowed' if terms['commercial_use'] else 'NOT allowed'}")
     lex = ColourLexicon() if mode == "research" else None
     train, val = build_datasets(lex, s["limit"], s.get("neutral_per_source", 0), s.get("balance", False), mode,
-                                s.get("neutral_sentences", 0))
-    print(f"data: {len(train)} train, {len(val)} val; "
-          f"{sum(it['col'] is not None for it in train)} train texts have colour targets")
+                                s.get("neutral_sentences", 0), s.get("pictures", False))
+    texts = [it["text"] for it in train if "text" in it]
+    print(f"data: {len(train)} train ({len(train) - len(texts)} faces), {len(val)} val; "
+          f"{sum(it['col'] is not None for it in train)} train items have colour targets")
     books = lambda: load_books(public_domain_only=mode == "commercial")  # noqa: E731
     SNAPSHOT_TERMS.clear()
     SNAPSHOT_TERMS.update(terms)
@@ -466,7 +500,8 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
 
     def checkpoint(p: dict):
         atomic_save({"format": FORMAT, "settings": settings, "config": holder["model"].config,
-                     "vocab": holder["vocab"].itos[len(SPECIALS):], **p}, RESUME)
+                     "vocab": holder["vocab"].itos[len(SPECIALS):],
+                     "words": holder["vocab"].words[len(SPECIALS):], **p}, RESUME)
 
     first = point["stage"] if point else s["start"]
     resume_at = lambda stage: point if point and point["stage"] == stage else None  # noqa: E731
@@ -475,16 +510,21 @@ def run(start: str = "pretrain", pretrain_steps: int = 3000, sft_epochs: int = 3
         if point:
             model, vocab = _model_from(point)
         else:
-            vocab = CharVocab.build(books() + [it["text"] for it in train])
-            model = EmotionColourModel(len(vocab), d=s["dim"], layers=s["layers"], heads=s["heads"])
+            vocab = Vocab.build(books() + texts, max_chars=3000, max_words=24000)
+            model = EmotionColourModel(len(vocab), len(vocab.words), d=s["dim"], layers=s["layers"],
+                                       heads=s["heads"], pictures=s.get("pictures", False))
         holder.update(model=model, vocab=vocab)
         print(f"model: {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters, "
-              f"vocab {len(vocab)}")
-        pretrain(model, vocab, books(), [it["text"] for it in train], s["pretrain_steps"],
+              f"{len(vocab)} characters, {len(vocab.words)} guessable words")
+        pretrain(model, vocab, books(), texts, s["pretrain_steps"],
                  state=resume_at("pretrain"), checkpoint=checkpoint)
         save(model, vocab, pre_path, extra={"stage": "pretrain", "step": s["pretrain_steps"], **terms})
     else:
-        model, vocab = _model_from(point) if point else load(sft_path if first == "rl" else pre_path)[:2]
+        start_from = Path(s["pretrained"]) if s.get("pretrained") and first == "sft" else (
+            sft_path if first == "rl" else pre_path)
+        model, vocab = _model_from(point) if point else load(start_from)[:2]
+        if s.get("pictures") and not model.pictures:
+            model.add_pictures()                  # a words-only pretraining learns to read faces
         holder.update(model=model, vocab=vocab)
 
     if first in ("pretrain", "sft"):

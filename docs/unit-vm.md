@@ -5,6 +5,12 @@ of a virtual machine whose entire state — registers, program, memory, devices 
 so that the rest of `unikoodi` (paths, typed cells, diff/patch, digests, `.unit` files, the
 viewer) works on running machines unchanged. Decisions still open are collected at the end.
 
+> **Note (cells, format 2).** This plan was written when a cell was one character and int
+> cells held 0–5. Cells are now values — words, ints of any size, bools, colours, unorms,
+> empty — so a machine word could be one int cell instead of 25 digit cells, and an opcode
+> one word cell. The layout below still works as written (digit cells are ints 0–4); which
+> of the two to build is open decision D7.
+
 ## 1. Principles
 
 1. **The machine is a value.** A machine state is one immutable Unit. Executing an
@@ -287,3 +293,4 @@ are the conformance suite for any implementation.
 | D4 | Opcodes as readable characters or as digit codes? | characters: programs stay readable text |
 | D5 | Protected regions (code read-only, devices host-owned)? | yes, as bits in the CPU branch, off by default |
 | D6 | Default machine depth? | 14 (five regions of 5¹³ cells); sparse storage makes size nearly free |
+| D7 | Now that cells hold any int and any word: a machine word as 25 digit cells (as above) or as one int cell, and an instruction as one word cell? | open: one cell per number makes arithmetic and storage simpler; 25 digit cells keep "an address is a path" visible cell by cell |

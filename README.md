@@ -3,9 +3,10 @@
 **Unicode is a featherweight language for AI models.**
 
 `unikoodi` holds text — and pictures, books, whole encyclopaedias — as **Units**: trees in
-which every node has exactly five children. A text of length *n* is padded to 5^d
-characters; every character has a *path* of *d* digits 0–4, and nearby characters share
-branches. Units come with a streaming file format, corpus tools that turn Wikipedia,
+which every node has exactly five children. Each leaf is one **cell**: a word, a number, a
+boolean, a colour or a unorm. *n* cells are padded to 5^d; every cell has a *path* of *d*
+digits 0–4, and nearby cells share branches. Units come with a streaming file format, a
+lossless picture codec, corpus tools that turn Wikipedia,
 Project Gutenberg and web text into Units, a small emotion → colour model that reads
 Units node by node, and a local viewer that shows any Unit as a 25 × 25 × 25 cube.
 
@@ -15,20 +16,20 @@ Units node by node, and a local viewer that shows any Unit as a 25 × 25 × 25 c
 >>> u.depth(), u.capacity()
 (2, 25)
 >>> u.path_of(7), u.get((1, 2)), u.get((0,))
-((1, 2), 'o', ['h', 'e', 'l', 'l', 'o'])
+((1, 2), 'is', ['hello', ' ', 'world', ',', ' '])
 >>> print(u.pretty())
-  0: 'hello'
-  1: ' worl'
-  2: 'd, th'
-  3: 'is is'
-  4: ' unit'
+  0: ['hello', ' ', 'world', ',', ' ']
+  1: ['this', ' ', 'is', ' ', 'unit']
+  2: [None, None, None, None, None]
+  3: [None, None, None, None, None]
+  4: [None, None, None, None, None]
 ```
 
 ## Install
 
 ```bash
 pip install unikoodi                 # the Unit core: pure Python, no dependencies
-pip install "unikoodi[image]"        # pictures <-> Units           (Pillow)
+pip install "unikoodi[image]"        # pictures <-> Units           (Pillow, numpy)
 pip install "unikoodi[corpus]"       # Wikipedia / parquet corpora  (mwparserfromhell, pyarrow)
 pip install "unikoodi[emotion]"      # the emotion -> colour model  (PyTorch)
 pip install "unikoodi[all]"          # everything, including the viewer
@@ -43,48 +44,62 @@ Python 3.10+.
 from unikoodi import Unit
 
 u = Unit("The war took everything I loved.")
-u.depth()                      # 3  -> 125 cells
-u.to_nested()                  # 5 lists of 5 lists of 5 characters
-u.span((1,))                   # (25, 25): the second branch covers characters 25..49
-u.subunit((0,))                # Unit('The war took everything I')
+u.cells                        # ('The', ' ', 'war', ' ', 'took', ' ', 'everything', …, '.')
+u.depth()                      # 2 -> 25 cells for 12 words, spaces and marks
+u.to_nested()                  # 5 lists of 5 cells
+u.span((1,))                   # (5, 5): the second branch covers cells 5..9
+u.subunit((0,))                # Unit('The war took')
 u.with_subunit((1,), Unit("Z"))
 u.split(); Unit.merge(u.split(), depth=u.depth()) == u
 
 u.map(str.upper); u.zip_with(other, lambda a, b: a if a == b else "?")
-u.reduce(lambda chars: sum(c != " " for c in chars), sum)    # bottom-up over the tree
+u.reduce(lambda cells: sum(c is not None for c in cells), sum)   # bottom-up over the tree
 u.diff(other); u.patch(u.diff(other)) == other
 u.level_similarity(other)      # share of identical nodes at each level
-u.find("war")                  # paths where "war" starts
+u.find("war")                  # paths where the words of "war" start: [(0, 2)]
 u.digest()                     # stable SHA-256
 ```
 
-### Typed cells
+Text is split into runs of letters and digits, runs of whitespace and single punctuation
+marks, so `u.text` (the word cells joined) always gives the text back.
+`Unit.from_chars(text)` makes one cell per character instead.
 
-Leaf cells can also hold an **integer 0–5**, a **boolean**, a **unorm** (0.0–1.0 in 256
-steps) or **nothing**, each stored as one Private Use Area character, so text and values mix
-freely and every Unit operation still applies:
+### Cells
+
+A cell holds a **word** (any non-empty string), an **int** of any size, a **bool**, a
+**colour** (`Colour`, RGB or RGBA), a **unorm** (a float 0.0–1.0) or **nothing** (`None`).
+Kinds never mix — `1`, `True` and `1.0` are different cells — and every Unit operation
+applies to all of them:
 
 ```python
-u = Unit.from_values([3, True, 0.5, "a", None])
-u.values()[:5]               # [3, True, 0.50196…, 'a', None]  (padding reads as None)
-u.value((0,)); u.with_value((1,), False); u.nested_values()
-u.map_values(lambda v: min(5, v + 1) if type(v) is int else v)
-u.kinds()                    # {'int': 1, 'bool': 1, 'unorm': 1, 'char': 1, 'empty': 1}
+from unikoodi import Colour, Unit
+u = Unit.from_values([3, True, 0.5, "a", None, Colour.parse("#ff8800"), 10**12])
+u.values()[:7]               # [3, True, 0.5, 'a', None, Colour('#ff8800'), 1000000000000]
+u.value((0, 1)); u.with_value((0, 1), False); u[5]           # by path or by index
+u.map(lambda v: v + 1 if type(v) is int else v)
+u.kinds()                    # {'int': 2, 'bool': 1, 'unorm': 1, 'word': 1, 'empty': 1, 'colour': 1}
 ```
 
 ### `.unit` files
 
 ```python
-u.save("text.unit")                         # 4096-byte JSON header + UTF-8 text
+u.save("text.unit")                         # 4096-byte JSON header + UTF-8 text (or packed cells)
 Unit.load("text.unit")                      # checks length and checksum
-Unit.peek("text.unit")                      # header only: length, depth, pad, sha256, extra
+Unit.peek("text.unit")                      # header only: length, depth, body, sha256, extra
 Unit.annotate("text.unit", colour="#E01E1E80")   # rewrite header metadata in place
 
 from unikoodi import UnitWriter
 with UnitWriter("big.unit", extra={"source": "my corpus"}) as w:
     for piece in pieces:
         w.write(piece)                      # stream text of any size
+with UnitWriter("values.unit", cells=True) as w:
+    w.write([1, 2, None, True])             # or cells of any kind
 ```
+
+A Unit of words is stored as its plain text; any other Unit as packed cells, where a run of
+empty or repeated cells takes a few bytes. Files from before word cells (format 1, one
+character per cell) still load, and `unikoodi corpus upgrade <folder>` turns them into word
+Units in place: the text stays as it is, only the header and the index are rewritten.
 
 The format is specified in [docs/unit-format.md](docs/unit-format.md). A virtual machine
 whose whole state is one Unit is planned in [docs/unit-vm.md](docs/unit-vm.md).
@@ -92,13 +107,23 @@ whose whole state is one Unit is planned in [docs/unit-vm.md](docs/unit-vm.md).
 ### Pictures
 
 ```python
-u = Unit.from_image("photo.jpg")                     # 125 x 125 px, 64 colours -> depth-6 Unit
-u = Unit.from_image("photo.png", side=625, mode="rgb4096")
-u.to_image(scale=4).save("back.png")
+u = Unit.from_picture("painting.jpg")                # any size, every pixel kept
+u.to_picture().save("back.png")                      # identical pixels
+u = Unit.from_image("photo.jpg")                     # or fitted: 125 x 125 Colour cells, 64 colours
+u.to_image(scale=4).save("small.png")
+```
+
+```bash
+unikoodi picture painting.jpg --check --png --out painting.unit
 ```
 
 Row and column digits are interleaved in each path, so every two levels split the picture
-into a 5 × 5 grid. A 125 × 125 picture is 15 625 characters (15.6 KB in `rgb64`, plain ASCII).
+into a 5 × 5 grid. `from_picture` is a lossless codec built on the tree: each cell is a 5 × 5
+pixel tile — one `Colour` cell when the tile is flat, otherwise one big `int` holding the
+tile's pixels, predicted from their neighbours and Rice-coded (see
+[`unikoodi/picture.py`](src/unikoodi/picture.py)). On paintings it comes out about a quarter
+smaller than an optimised PNG. `from_image` is lossy: it fits the picture into a
+5^m square, one palette `Colour` per pixel.
 
 ## Corpora
 
@@ -120,8 +145,9 @@ for entry, text in iter_articles("unit_library/wikipedia/simplewiki.unit"):
 
 Wikipedia markup (templates, references, tables, files, categories, reference sections in
 English and Finnish) is removed; Gutenberg books keep their paragraphs and verse lines;
-text is NFC-normalised. Large collections are written in shards of 5¹² characters, and
-digestion stops cleanly before the disk fills.
+text is NFC-normalised. Each document's index entry gives its character offset (for
+streaming) and its first word cell and path. Large collections are written in shards of 5¹²
+characters, and digestion stops cleanly before the disk fills.
 
 Raw data goes in `library/`, digested Units in `unit_library/`, models in `models/` — all
 relative to the working directory, or set `UNIKOODI_HOME`, `UNIKOODI_DATA`,
@@ -131,8 +157,10 @@ versions of a file) and [`scripts/download_world_books.py`](scripts/download_wor
 
 ## The emotion → colour model
 
-A ~2 M-parameter character transformer whose position signal is each character's Unit
-path. It reads one 125-character branch at a time and gives **every node** of a Unit
+A small transformer over a Unit's word cells whose position signal is each word's Unit path.
+Each word's vector is built from its characters (no word is ever unknown, and Finnish
+inflections share their stem's letters) plus a hashed embedding of the word itself. It reads
+one 125-word branch at a time, guesses hidden words from a 16 000-word vocabulary, and gives **every node** of a Unit
 probabilities for Plutchik's eight emotions (+ neutral), a colour `#RRGGBBAA` whose alpha is
 the emotional intensity, and the weight of each of eleven colours. Colour is inferred from
 the predicted emotions; by default every emotion has its own colour:
@@ -152,7 +180,7 @@ colours can be changed without retraining. Models trained with `--licence resear
 the NRC lexicon's real colours and keep them.
 
 ```bash
-unikoodi emotion train                 # language pretraining -> supervised -> REINFORCE (~3.5 h on CPU)
+unikoodi emotion train                 # language pretraining -> supervised -> REINFORCE (hours on CPU)
 unikoodi emotion train --resume        # continue after a crash or reboot, bit-for-bit
 unikoodi emotion analyse "The war took everything I loved." --html out.html
 unikoodi corpus colour unit_library/books   # write each book's emotion colour into its header
@@ -162,8 +190,8 @@ unikoodi corpus colour unit_library/books   # write each book's emotion colour i
 from unikoodi import Unit
 from unikoodi.emotion import UnitColourer
 c = UnitColourer("models/emotion_color.pt")
-tree = c.analyse(Unit("…"))            # nested like the Unit: emotions, colour, palette per node
-c.colour_tree(Unit("…"))               # same shape as unit.to_nested(), #RRGGBBAA per character
+tree = c.analyse("…")                  # nested like Unit("…"): emotions, colour, palette per node
+c.colour_tree("…")                     # same shape as Unit("…").to_nested(), #RRGGBBAA each word
 c.analyse_layers(Unit("…"))            # the reading after each transformer layer
 ```
 
@@ -180,12 +208,12 @@ trained nor scored as absent. Expect modest accuracy (XED's own BERT baseline re
 unikoodi viewer        # http://127.0.0.1:8765
 ```
 
-Traverse any Unit node by node; step through the model's layers; see which characters it
-attends to and what it guesses for hidden groups; follow training live; and view a
-depth-6 Unit — text or a picture — as a 25 × 25 × 25 cube.
+Traverse any Unit node by node; step through the model's layers; see which words it
+attends to and what it guesses for hidden ones; follow training live; and view a
+depth-6 Unit — 15 625 words, or a picture — as a 25 × 25 × 25 cube.
 
 **book…** opens the library — every book in `unit_library/books/`, searchable by title or
-author and filterable by language and copyright — and loads a book one 15 625-character
+author and filterable by language and copyright — and loads a book one 15 625-word
 part (one full cube) at a time, with ◀ ▶ to page through it. Bookmarks:
 `?book=kalevala_fi.unit&part=2`, `?books` (open the picker), `?sample`, `?layer=0#1.3`.
 
@@ -204,14 +232,25 @@ pip install "unikoodi[games]"          # pygame, for the graphical window:
 python examples/unit_arcade.py         # both games in a window, with real held keys
 ```
 
+**Unit Racer** ([`examples/unit_racer.py`](examples/unit_racer.py)) is a top-down race against
+three computer drivers on a generated circuit. Its monitor is a depth-8 Unit of exactly
+625 × 625 cells (paths interleave row and column digits, like a picture Unit), painted through
+a palette Unit of `Colour` cells; every process (track, input, drivers, physics, contact, race
+control, render) takes Units and returns Units, and the side panel shows them like a process
+monitor.
+
+```bash
+python examples/unit_racer.py          # arrows/WASD drive, Tab autopilot, N new track
+```
+
 The window shows the field one level up (625 × 625: every fifth cell each way, a stride over
 the Unit's text) and `Z` opens a lens on the cells under the mouse at full resolution. A
 cell's index in the Unit is a row part plus a column part, so frames are drawn straight
 into Unit order in a few milliseconds.
 
 **Unit Chess** (`python examples/unit_chess.py`, or the window) keeps every position in one
-125-cell Unit: the 64 squares as characters, then typed cells for the side to move, castling
-rights, en-passant file and clocks; a move makes a new position Unit and a repetition is a
+125-cell Unit: the 64 squares as one-character words, then bool and digit cells for the side
+to move, castling rights, en-passant file and clocks; a move makes a new position Unit and a repetition is a
 repeated Unit. The rules are complete (checked by perft against the published counts), the
 computer plays at five strengths, and level 6 is **Paul Morphy**: an engine that opens with
 the moves Morphy chose in his own games and otherwise searches with an evaluation learned
@@ -278,7 +317,9 @@ training is **commercially safe by default**:
 ```
 src/unikoodi/
   unit.py        Unit, UnitWriter, .unit files            (no dependencies)
-  image.py       pictures <-> Units                       [image]
+  cells.py       cell kinds, words, Colour, packing      (no dependencies)
+  picture.py     pictures <-> Units, lossless             [image]
+  image.py       pictures fitted into Units, lossy        [image]
   paths.py       data / unit / model folders
   corpus/        text cleaning, sources, writers, streaming, analysis   [corpus]
   emotion/       config, data, model, train, analyse                    [emotion]

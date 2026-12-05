@@ -2,7 +2,7 @@
 
 Everything a game knows lives in Units:
 
-* **field**: a depth-10 Unit of 5**10 = 9 765 625 cells, 3125 x 3125, addressed like a
+* **field**: a depth-10 Unit of 5**10 = 9 765 625 one-character cells, 3125 x 3125, addressed like a
   picture Unit: row and column digits interleaved, (y1, x1, y2, x2, ..., y5, x5). It is drawn
   anew every frame. The game itself measures the field in 25 x 25 *game units*; one game
   unit is a 125 x 125 square of cells, which is one branch four levels down.
@@ -186,8 +186,8 @@ class Canvas:
         self.cells[start:start + size] = ord(template) if isinstance(template, str) else template
 
     def unit(self) -> Unit:
-        # The pad character is not a space, so 9 765 625 blank cells stay 9 765 625 cells (depth 10).
-        return Unit(self.cells.tobytes().decode("ascii"), pad="\0")
+        # One cell per character: blank cells are " " words, so the field stays 5**10 cells (depth 10).
+        return Unit.from_chars(self.cells.tobytes().decode("ascii"))
 
 
 def field_view(field: Unit, levels: int = 4) -> np.ndarray:
@@ -247,6 +247,7 @@ RECORDS = Layout(
     breaker_score=("count", 6), breaker_level="int",
     rally_best=("count", 2), rally_wins=("count", 3), rally_beaten="int",
     chess_wins=("count", 3), chess_beaten="int", morphy_beaten="bool",
+    racer_best=("count", 7), racer_wins=("count", 3),
 )
 RECORDS_PATH = Path(os.environ.get("UNIKOODI_ARCADE")
                     or Path.home() / ".local" / "share" / "unikoodi" / "arcade.unit")
@@ -262,7 +263,7 @@ def load_records() -> Unit:
     if len(records) == RECORDS.size:
         return records
     if len(records) < RECORDS.size:
-        return Unit(records.text + RECORDS.new().text[len(records):])
+        return Unit.from_values(records.cells + RECORDS.new().cells[len(records):])
     return RECORDS.new()
 
 
@@ -458,7 +459,7 @@ class Screen:
             glyph = GLYPHS.get(ch)
             if glyph is None:
                 continue
-            for r, row in enumerate(glyph.nested_values()):
+            for r, row in enumerate(glyph.to_nested()):
                 self.put(y + r, x + 6 * k, "".join("█" if on else " " for on in row), colour, True)
 
 

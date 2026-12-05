@@ -4,35 +4,68 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unikoodi.cells import Colour
 from unikoodi.unit import BRANCH, Unit, UnitWriter
 
-SAMPLES = ["", "a", "abcde", "abcdef", "hello world, this is unit", "x" * 125, "y" * 126,
-           "Kalevala: Mieleni minun tekevi", "a    b"]
+SAMPLES = ["", "a", "abcde", "hello world, this is unit", "x " * 70, "Kalevala: Mieleni minun tekevi",
+           "a    b", "ääkköset ja 🌈 emoji", "trailing  ", "\n\nTitle\n\n\nbody."]
+MIXED = [3, True, 0.5, "word", None, Colour(255, 136, 0), 10 ** 30, -7, False, 0.0, "x"]
+
+
+class WordTests(unittest.TestCase):
+    def test_text_becomes_words_and_back(self):
+        self.assertEqual(Unit("Hello, world!").cells, ("Hello", ",", " ", "world", "!"))
+        for text in SAMPLES:
+            u = Unit(text)
+            self.assertEqual(u.text, text)
+            self.assertEqual("".join(u.cells), text)
+            self.assertTrue(u.is_text())
+
+    def test_from_chars_is_one_cell_per_character(self):
+        u = Unit.from_chars("ab  c")
+        self.assertEqual(u.cells, ("a", "b", " ", " ", "c"))
+        self.assertEqual((len(u), u.text, u.to_chars()), (5, "ab  c", "ab  c"))
+        self.assertFalse(u.is_text())
+
+    def test_values_are_checked(self):
+        for bad in [1.5, -0.1, float("nan"), ""]:
+            with self.assertRaises(ValueError):
+                Unit.from_values([bad])
+        for bad in [[1], 2 + 3j, object()]:
+            with self.assertRaises(TypeError):
+                Unit.from_values([bad])
+        with self.assertRaises(ValueError):
+            Unit.from_values([Colour(256, 0, 0)])
 
 
 class StructureTests(unittest.TestCase):
     def test_depth_and_capacity(self):
-        for text, depth in [("", 1), ("abcde", 1), ("abcdef", 2), ("x" * 25, 2), ("x" * 26, 3)]:
-            u = Unit(text)
+        for cells, depth in [(0, 1), (5, 1), (6, 2), (25, 2), (26, 3)]:
+            u = Unit.from_values([1] * cells)
             self.assertEqual(u.depth(), depth)
             self.assertEqual(u.capacity(), BRANCH ** depth)
-            self.assertEqual(u.free_space(), BRANCH ** depth - len(text))
+            self.assertEqual(u.free_space(), BRANCH ** depth - cells)
+        self.assertEqual(Unit("one two three").depth(), 1)   # five words
+
+    def test_trailing_empty_cells_are_padding(self):
+        u = Unit.from_values([1, None, 2, None, None])
+        self.assertEqual(u.cells, (1, None, 2))
+        self.assertEqual(u.values()[:5], [1, None, 2, None, None])
 
     def test_nested_round_trip(self):
-        for text in SAMPLES:
-            u = Unit(text)
+        for u in [Unit(t) for t in SAMPLES] + [Unit.from_values(MIXED)]:
             nested = u.to_nested()
             self.assertEqual(len(nested), BRANCH)
-            self.assertEqual(Unit.from_nested(nested), Unit(text.rstrip()))
+            self.assertEqual(Unit.from_nested(nested), u)
 
     def test_nested_rejects_bad_shapes(self):
         with self.assertRaises(ValueError):
             Unit.from_nested(["a", "b"])
         with self.assertRaises(ValueError):
-            Unit.from_nested(["ab", "c", "d", "e", "f"])
+            Unit.from_nested([["a"] * 5, "b", "c", "d", "e"])
 
     def test_paths(self):
-        u = Unit("x" * 100)
+        u = Unit.from_values([0] * 100)
         for i in range(u.capacity()):
             self.assertEqual(u.index_of(u.path_of(i)), i)
         self.assertEqual(Unit.path_at(7, 2), (1, 2))
@@ -43,16 +76,60 @@ class StructureTests(unittest.TestCase):
             u.index_of((0,))
 
     def test_get_and_span(self):
-        u = Unit("hello world, this is unit")
-        self.assertEqual(u.get((1, 2)), "o")
-        self.assertEqual(u.get((0,)), list("hello"))
+        u = Unit("hello world, this is unit")       # 10 words: depth 2
+        self.assertEqual(u.get((0, 3)), ",")
+        self.assertEqual(u.get((0,)), ["hello", " ", "world", ",", " "])
+        self.assertEqual(u.get((1,)), ["this", " ", "is", " ", "unit"])
+        self.assertEqual(u.get((2, 0)), None)        # padding
         self.assertEqual(u.get(()), u.to_nested())
         self.assertEqual(u.span((1,)), (5, 5))
+        self.assertEqual((u[2], u[-1], u[99]), ("world", "unit", None))
         with self.assertRaises(IndexError):
             u.get((0, 0, 0))
 
     def test_pretty_lists_every_leaf(self):
-        self.assertEqual(len(Unit("x" * 30).pretty().splitlines()), 25)
+        self.assertEqual(len(Unit.from_values([0] * 30).pretty().splitlines()), 25)
+
+
+class ValueTests(unittest.TestCase):
+    def test_reading_values(self):
+        u = Unit.from_values(MIXED)
+        self.assertEqual(len(u), len(MIXED))
+        self.assertEqual(u.depth(), 2)
+        self.assertEqual(u.values(padded=False), MIXED)
+        self.assertEqual(u.values()[len(MIXED):], [None] * (25 - len(MIXED)))
+        self.assertEqual(u.value((1, 1)), 10 ** 30)
+        self.assertEqual(u.text, "wordx")                 # only words make text
+        self.assertEqual(u.kinds(), {"int": 3, "bool": 2, "unorm": 2, "word": 2, "empty": 1, "colour": 1})
+
+    def test_kinds_stay_apart(self):
+        self.assertNotEqual(Unit.from_values([1]), Unit.from_values([True]))
+        self.assertNotEqual(Unit.from_values([1]), Unit.from_values([1.0]))
+        self.assertEqual(len({Unit.from_values([1]), Unit.from_values([True]), Unit.from_values([1.0])}), 3)
+        self.assertEqual(Unit.from_values([0]).distance(Unit.from_values([False])), 1)
+
+    def test_colours(self):
+        c = Colour.parse("#FF8800")
+        self.assertEqual((c, c.hex, str(Colour(1, 2, 3, 4))), (Colour(255, 136, 0), "#ff8800", "#01020304"))
+        self.assertEqual(Colour.parse("f80"), c)
+        with self.assertRaises(ValueError):
+            Colour.parse("#12345")
+
+    def test_with_value(self):
+        u = Unit.from_values([0] * 25).with_value((2, 3), True)
+        self.assertEqual(u.value((2, 3)), True)
+        self.assertEqual(u.to_nested()[2][3], True)
+        self.assertEqual(Unit("a").with_value_at(7, 5).cells, ("a",) + (None,) * 6 + (5,))
+        hello = Unit("hello world")
+        self.assertEqual(hello.replace(hello.path_of(0), "Jello").text, "Jello world")
+
+    def test_numpy_values(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("needs numpy")
+        u = Unit.from_values([np.int64(4), np.bool_(True), np.float32(0.5)])
+        self.assertEqual([type(v) for v in u], [int, bool, float])
 
 
 class ImmutabilityTests(unittest.TestCase):
@@ -64,63 +141,69 @@ class ImmutabilityTests(unittest.TestCase):
             u.anything = 1
 
     def test_hash_and_eq(self):
-        self.assertEqual({Unit("a"): 1}[Unit("a")], 1)
-        self.assertNotEqual(Unit("a"), Unit("a", pad="_"))
+        self.assertEqual({Unit("a b"): 1}[Unit("a b")], 1)
+        self.assertEqual(Unit("ab"), Unit.from_values(["ab"]))
+        self.assertNotEqual(Unit("ab"), Unit.from_chars("ab"))
+        self.assertEqual(Unit.from_chars("ab"), Unit.from_values(["a", "b"]))
 
     def test_pickle(self):
-        u = Unit("abc", pad="_")
-        self.assertEqual(pickle.loads(pickle.dumps(u)), u)
+        for u in [Unit("abc def"), Unit.from_values(MIXED), Unit.from_chars("x y")]:
+            self.assertEqual(pickle.loads(pickle.dumps(u)), u)
 
     def test_type_checks(self):
         with self.assertRaises(TypeError):
             Unit(5)
-        with self.assertRaises(ValueError):
-            Unit("a", pad="")
+        with self.assertRaises(TypeError):
+            Unit.from_chars(["a"])
 
 
 class SubtreeTests(unittest.TestCase):
     def test_split_merge_round_trip(self):
-        for text in SAMPLES:
-            u = Unit(text.rstrip())
-            self.assertEqual(Unit.merge(u.split(), depth=u.depth()), u, text)
+        for u in [Unit(t) for t in SAMPLES] + [Unit.from_values(MIXED)]:
+            self.assertEqual(Unit.merge(u.split(), depth=u.depth()), u)
 
     def test_with_subunit(self):
         u = Unit("hello world, this is unit")
-        self.assertEqual(u.with_subunit((1,), Unit("XYZ")).text, "helloXYZ  d, this is unit")
-        self.assertEqual(u.subunit((0,)), Unit("hello"))
+        self.assertEqual(u.with_subunit((1,), Unit("XYZ")).text, "hello world, XYZ")
+        self.assertEqual(u.with_subunit((1,), Unit("XYZ")).cells[5:], ("XYZ",))
+        self.assertEqual(u.subunit((0,)), Unit("hello world, "))
         with self.assertRaises(ValueError):
-            u.with_subunit((1,), Unit("toolong"))
+            u.with_subunit((1,), Unit("one two three four"))
+        self.assertEqual(Unit("abc").with_subunit((4,), Unit("Z")).cells, ("abc", None, None, None, "Z"))
 
-    def test_replace(self):
-        u = Unit("hello world")
-        self.assertEqual(u.replace(u.path_of(0), "J").text, "Jello world")
+    def test_cells_at_pads_without_padding_everything(self):
+        u = Unit.from_chars("abcdefg")
+        self.assertEqual(u.cells_at(5, 5), ("f", "g", None, None, None))
+        self.assertEqual(u.cells_at(20, 5), (None,) * 5)
 
 
 class TransformTests(unittest.TestCase):
     def test_map_and_zip(self):
-        u = Unit("abc")
-        self.assertEqual(u.map(str.upper), Unit("ABC"))
-        self.assertEqual(u.zip_with(Unit("abd"), lambda a, b: "=" if a == b else "!").text, "==!==")
+        u = Unit("abc def")
+        self.assertEqual(u.map(str.upper), Unit("ABC DEF"))
+        self.assertEqual(u.zip_with(Unit("abc xyz"), lambda a, b: a == b).values(padded=False),
+                         [True, True, False, True, True])
+        self.assertEqual(Unit.from_values([1, 2]).map(lambda v: v * 10).cells, (10, 20))
         with self.assertRaises(ValueError):
-            u.map(lambda c: "xx")
+            u.map(lambda c: "")
 
-    def test_reduce_counts_characters(self):
+    def test_reduce_counts_words(self):
         for text in SAMPLES:
             u = Unit(text)
-            count = u.reduce(lambda cs: sum(c != " " for c in cs), sum)
-            self.assertEqual(count, sum(c != " " for c in text))
+            count = u.reduce(lambda cs: sum(c is not None and not c.isspace() for c in cs), sum)
+            self.assertEqual(count, sum(not c.isspace() for c in u.cells))
 
     def test_reduce_shape(self):
-        # node() always receives exactly five values
-        Unit("x" * 130).reduce(lambda cs: 1, lambda vs: self.assertEqual(len(vs), BRANCH) or 1)
+        Unit.from_values([0] * 130).reduce(lambda cs: 1, lambda vs: self.assertEqual(len(vs), BRANCH) or 1)
 
 
 class ComparisonTests(unittest.TestCase):
     def test_diff_patch_random(self):
         rng = random.Random(0)
+        pool = ["a", "b", 1, True, 0.5, None, Colour(1, 2, 3)]
         for _ in range(200):
-            a = Unit("".join(rng.choice("ab ") for _ in range(rng.randint(0, 40))).rstrip())
-            b = Unit("".join(rng.choice("ab ") for _ in range(rng.randint(0, 40))).rstrip())
+            a = Unit.from_values(rng.choice(pool) for _ in range(rng.randint(0, 40)))
+            b = Unit.from_values(rng.choice(pool) for _ in range(rng.randint(0, 40)))
             self.assertEqual(a.patch(a.diff(b)), b)
             self.assertEqual(a.distance(b), len(a.diff(b)))
 
@@ -132,34 +215,51 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(Unit("abc").level_similarity(Unit("abc")), [1.0, 1.0])
 
     def test_find(self):
-        self.assertEqual(Unit("this is").find("is"), [(0, 2), (1, 0)])
+        self.assertEqual(Unit("this is it").find("is"), [(2,)])
+        self.assertEqual(Unit("this is it").find(" it"), [(3,)])
+        self.assertEqual(Unit.from_values([1, True, 1]).find([1]), [(0,), (2,)])
         self.assertEqual(Unit("abc").find(""), [])
 
 
 class SerialisationTests(unittest.TestCase):
-    def test_codes_and_json(self):
-        for text in SAMPLES:
-            u = Unit(text.rstrip())
-            self.assertEqual(Unit.from_codes(u.to_codes()), u)
-        trailing = Unit("ab  ")
-        self.assertEqual(Unit.from_json(trailing.to_json()), trailing)
+    def test_json_and_bytes(self):
+        for u in [Unit(t) for t in SAMPLES] + [Unit.from_values(MIXED), Unit.from_chars("a  b")]:
+            self.assertEqual(Unit.from_json(u.to_json()), u)
+            self.assertEqual(Unit.from_bytes(u.to_bytes()), u)
+        self.assertIn('"text"', Unit("plain words").to_json())
+        self.assertIn('{"colour": "#ff8800"}', Unit.from_values([Colour(255, 136, 0)]).to_json())
+
+    def test_runs_pack_small(self):
+        self.assertLess(len(Unit.from_values([None] * 10000 + [1]).to_bytes()), 10)
+        self.assertLess(len(Unit.from_values([Colour(9, 9, 9)] * 10000).to_bytes()), 10)
 
     def test_unit_file_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
-            for text in SAMPLES + ["trailing  ", "ääkköset ja 🌈 emoji"]:
-                path = Path(d) / "x.unit"
-                header = Unit(text, pad="_").save(path)
-                self.assertEqual(Unit.load(path), Unit(text, pad="_"))
+            path = Path(d) / "x.unit"
+            for u in [Unit(t) for t in SAMPLES] + [Unit.from_values(MIXED), Unit.from_chars("a  b")]:
+                header = u.save(path)
+                self.assertEqual(Unit.load(path), u)
                 self.assertEqual(Unit.peek(path), header)
-                self.assertEqual(header["depth"], Unit(text).depth())
+                self.assertEqual((header["format"], header["length"], header["depth"]), (2, len(u), u.depth()))
+                self.assertEqual(header["body"], "text" if u.is_text() else "cells")
+
+    def test_text_body_is_plain_text(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.unit"
+            Unit("Sota ja rauha 🌈").save(path)
+            self.assertEqual(path.read_bytes()[4096:].decode("utf-8"), "Sota ja rauha 🌈")
+            self.assertEqual(Unit.peek(path)["chars"], 15)
 
     def test_unit_writer_streams_and_reports_offsets(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "s.unit"
             with UnitWriter(path, extra={"source": "test"}) as w:
-                offsets = [w.write(p) for p in ["Sota", " ja ", "rauha 🌈"]]
-            self.assertEqual(offsets, [0, 4, 8])
-            self.assertEqual(Unit.load(path).text, "Sota ja rauha 🌈")
+                offsets = [(w.write(p), w.last_cell) for p in ["Sota", " ja ", "rauha 🌈", "x", "y z"]]
+            # "x" and "y z" join the word before them: "🌈" is a symbol, "xy" one word
+            self.assertEqual(offsets, [(0, 0), (4, 1), (8, 4), (15, 7), (16, 7)])
+            u = Unit.load(path)
+            self.assertEqual(u.text, "Sota ja rauha 🌈xy z")
+            self.assertEqual(u.cells, tuple(Unit("Sota ja rauha 🌈xy z").cells))
             self.assertEqual(Unit.peek(path)["extra"], {"source": "test"})
             with self.assertRaises(RuntimeError):
                 with UnitWriter(Path(d) / "bad.unit") as w:
@@ -167,6 +267,32 @@ class SerialisationTests(unittest.TestCase):
                     raise RuntimeError
             self.assertFalse((Path(d) / "bad.unit").exists())
             self.assertFalse((Path(d) / "bad.unit.tmp").exists())
+
+    def test_cell_writer(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "c.unit"
+            with UnitWriter(path, cells=True) as w:
+                self.assertEqual(w.write([1, 2, None]), 0)
+                self.assertEqual(w.write(["a", None, None]), 3)
+            self.assertEqual(Unit.load(path).cells, (1, 2, None, "a"))
+            self.assertEqual(Unit.peek(path)["length"], 4)
+
+    def test_format_1_files_still_load(self):
+        import hashlib
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "old.unit"
+            text = "ab" + chr(0xE003) + chr(0xE011) + chr(0xE0FF) + chr(0xE1FF) + "c"
+            data = text.encode("utf-8")
+            header = {"length": len(text), "depth": 2, "pad": " ", "sha256": hashlib.sha256(data).hexdigest(),
+                      "extra": {}}
+            line = b"UNIT/1 " + json.dumps(header).encode()
+            path.write_bytes(line.ljust(4095, b" ") + b"\n" + data)
+            u = Unit.load(path)
+            self.assertEqual(u.cells, ("a", "b", 3, True, None, 1.0, "c"))
+            self.assertEqual(u.to_chars(), text)
+            Unit.annotate(path, title="old")                    # still a format 1 file
+            self.assertTrue(path.read_bytes().startswith(b"UNIT/1 "))
 
     def test_annotate_rewrites_header_only(self):
         with tempfile.TemporaryDirectory() as d:
@@ -177,7 +303,7 @@ class SerialisationTests(unittest.TestCase):
             header = Unit.annotate(path, colour="#E01E1E80", title=None)
             self.assertEqual(header["extra"], {"colour": "#E01E1E80"})
             self.assertEqual(Unit.peek(path)["extra"]["colour"], "#E01E1E80")
-            self.assertEqual(path.read_bytes()[4096:], before[4096:])   # text untouched
+            self.assertEqual(path.read_bytes()[4096:], before[4096:])   # cells untouched
             self.assertEqual(Unit.load(path).text, "Mieleni minun tekevi")  # checksum still valid
             with self.assertRaises(ValueError):
                 Unit.annotate(path, huge="x" * 5000)
@@ -193,15 +319,10 @@ class SerialisationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Unit.load(path)
 
-    def test_cells_slices_without_full_padding(self):
-        u = Unit("abcdefg")
-        self.assertEqual(u.cells(5, 5), "fg   ")
-        self.assertEqual(u.cells(20, 5), "     ")
-        self.assertEqual(u.with_subunit((4,), Unit("Z")).text, "abcdefg" + " " * 13 + "Z")
-
     def test_digest_is_stable(self):
         self.assertEqual(Unit("abc").digest(), Unit("abc").digest())
         self.assertNotEqual(Unit("abc").digest(), Unit("abd").digest())
+        self.assertNotEqual(Unit.from_values([1]).digest(), Unit.from_values([True]).digest())
 
 
 if __name__ == "__main__":

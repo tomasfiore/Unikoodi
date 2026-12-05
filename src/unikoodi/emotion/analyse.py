@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import html
+from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from ..unit import BRANCH, Unit
 from .config import COLOURS, FINAL, LABELS, NEUTRAL, WINDOW, WINDOW_DEPTH, palette
-from .model import MASK, PAD, load, unit_windows
+from .model import PAD, SPECIALS, load, unit_windows, word_unit
 
 
 def _hex(rgb, alpha=None) -> str:
@@ -20,196 +22,227 @@ def _rgb(hexcode: str) -> list:
     return [int(hexcode[i:i + 2], 16) for i in (1, 3, 5)]
 
 
-_EMPTY = {"chars": 0, "emo": [0.0] * len(LABELS), "col": [0.0] * len(COLOURS)}
+def _count(cells) -> int:
+    return sum(c is not None for c in cells)
+
+
+def _span(path, depth: int) -> tuple:
+    """(start, size) of the cells under `path` in a Unit of that depth."""
+    size = BRANCH ** (depth - len(path))
+    return (Unit.index_at(tuple(path)) if path else 0) * size, size
+
+
+@dataclass
+class Readings:
+    """What the model makes of a Unit, as arrays: one entry per tree level (0 is the root, depth-1
+    the 5-cell leaf lists) holding a row per node in path order.
+
+    words[L]       [5**L] non-empty cells under each node
+    emo[k][L]      [5**L, 9] label probabilities after layer k (0 = embeddings); zeros for a node
+                   with no words
+    col[k][L]      [5**L, 11] colour-output weights after layer k
+    focus          [5**depth] each cell's weight in its window's root pooling (window top = 1),
+                   for the last layer read; None unless asked for
+    guesses        (word, probability) per cell; None unless asked for
+    """
+    depth: int
+    cells: tuple
+    words: list
+    emo: dict
+    col: dict
+    focus: np.ndarray | None = None
+    guesses: list | None = None
+
+    def span(self, path) -> tuple:
+        return _span(path, self.depth)
 
 
 class UnitColourer:
-    """Runs a trained model over a Unit and returns its tree with emotions and colours.
+    """Runs a trained model over a Unit: its emotions and colours at every node of the tree.
 
-    Each node of the result has: path, text, chars (real characters), emotions
-    (probability per label), detected (labels over threshold), intensity (strongest
-    emotion), colour (dominant colour as #RRGGBBAA, alpha = intensity), colour_name,
-    blend (all colours mixed by weight) and palette (weight of each colour).
-    Inner nodes have five "children"; 5-character leaf lists have five "characters".
+    `readings` gives them as arrays (what the viewer sends); `analyse` and `analyse_layers` as
+    nested trees, where each node has: path, text, words (cells that are not empty), emotions
+    (probability per label), detected (labels over threshold), intensity (strongest emotion),
+    colour (dominant colour as #RRGGBBAA, alpha = intensity), colour_name, blend (all colours
+    mixed by weight) and palette (weight of each colour). Inner nodes have five "children";
+    5-word leaf lists have five "cells", each with its "word" ("" for an empty cell), "pad"
+    and colour.
+
+    Every method takes a text or a Unit and works on its word Unit (`word_unit`).
     """
 
     def __init__(self, path: Path = FINAL):
         self.model, self.vocab, self.thresholds, self.extra = load(path)
         self.palette = palette(self.extra.get("licence_mode"))  # (name, hex) per colour output
+        self._palette_rgb = np.array([_rgb(hexcode) for _, hexcode in self.palette], np.float64)
 
     @property
     def layers(self) -> int:
         return self.model.encoder.num_layers
 
-    # --- model passes -------------------------------------------------------
+    # --- the model's readings -------------------------------------------------
 
     @torch.no_grad()
-    def _read(self, unit: Unit):
-        """One batched pass over the Unit's non-empty windows, keeping every layer's states."""
-        windows = [w for w in unit_windows(unit) if w[2]]
-        if not windows:
-            return [], [], None
-        ids = torch.tensor([self.vocab.encode_window(text) for _, _, text in windows])
-        states, mask = self.model.encoder(ids, all_states=True)
-        return windows, states, mask
+    def readings(self, unit, layers=None, focus: bool = False, guesses: bool = False) -> Readings:
+        """Every node's emotions and colours, after each layer (`layers`: None for all, or one
+        layer number). Nodes inside a 125-word window are read by the model's pooling at their
+        size; bigger nodes combine their children, weighted by words."""
+        unit = word_unit(unit)
+        depth, cells = unit.depth(), unit.cells
+        present = np.zeros(BRANCH ** depth, bool)
+        present[:len(cells)] = [c is not None for c in cells]
+        words = [present.reshape(BRANCH ** level, -1).sum(1) for level in range(depth)]
+        ks = list(range(self.layers + 1)) if layers is None else [layers]
+        top = min(depth, WINDOW_DEPTH)                 # node levels the model reads inside a window
+        windows = unit_windows(unit)
+        live = [i for i, (_, _, w) in enumerate(windows) if _count(w)]
+        emo = {k: [np.zeros((BRANCH ** level, len(LABELS))) for level in range(depth)] for k in ks}
+        col = {k: [np.zeros((BRANCH ** level, len(COLOURS))) for level in range(depth)] for k in ks}
+        focus_out = np.zeros(BRANCH ** depth) if focus else None
+        if live:
+            ids = self.vocab.batch([windows[i][2] for i in live], WINDOW)
+            states, mask = self.model.encoder(ids, all_states=True)
+            for k in ks:
+                h = states[k]
+                for size_level in range(1, top + 1):  # nodes of 5**size_level cells
+                    pooled, has = self.model.pool(h, mask, BRANCH ** size_level)
+                    e, c = self.model.heads(pooled)
+                    keep = has.unsqueeze(-1)
+                    e, c = e.sigmoid() * keep, c.softmax(-1) * keep
+                    per_window = BRANCH ** (top - size_level)
+                    level = depth - size_level
+                    for out, values in ((emo[k][level], e), (col[k][level], c)):
+                        full = np.zeros((len(windows), per_window, values.shape[-1]))
+                        full[live] = values[:, :per_window].numpy()
+                        out[:] = full.reshape(-1, values.shape[-1])
+                for level in range(depth - top - 1, -1, -1):   # above the windows
+                    w = words[level + 1].reshape(-1, BRANCH, 1)
+                    total = np.maximum(1, w.sum(1))
+                    for out in (emo[k], col[k]):
+                        out[level] = (out[level + 1].reshape(-1, BRANCH, out[level + 1].shape[-1]) * w).sum(1) / total
+            if focus:
+                scores = self.model.pool_score(states[ks[-1]]).squeeze(-1).masked_fill(mask, -1e4)
+                weights = scores.softmax(-1)
+                weights = (weights / weights.max(-1, keepdim=True).values).numpy()
+                for row, i in enumerate(live):
+                    start, n = windows[i][1], len(windows[i][2])
+                    focus_out[start:start + n] = np.where(mask[row, :n].numpy(), 0.0, weights[row, :n])
+        return Readings(depth, cells, words, emo, col, focus_out,
+                        self.reconstruct(unit) if guesses else None)
 
     @torch.no_grad()
-    def _nodes(self, windows, h, mask, top_depth: int) -> dict:
-        """Raw node readings keyed by full Unit path, node sizes 5**top_depth down to 5."""
-        nodes = {}
-        for level in range(top_depth, 0, -1):
-            size = BRANCH ** level
-            pooled, has = self.model.pool(h, mask, size)
-            emo, col = self.model.heads(pooled)
-            emo, col = emo.sigmoid(), col.softmax(-1)
-            for w, (prefix, _, text) in enumerate(windows):
-                for j in range(BRANCH ** (top_depth - level)):  # nodes of this size in the window
-                    suffix = Unit.path_at(j, top_depth - level) if top_depth > level else ()
-                    chars = max(0, min(size, len(text) - j * size))
-                    nodes[prefix + suffix] = ({"chars": chars, "emo": emo[w, j].tolist(),
-                                               "col": col[w, j].tolist()} if has[w, j] else _EMPTY)
-        return nodes
-
-    @torch.no_grad()
-    def _focus(self, windows, h) -> dict:
-        """Each character's weight in its window's root pooling, scaled so the window's top is 1."""
-        out = {}
-        for w, (_, start, text) in enumerate(windows):
-            n = min(len(text), WINDOW)
-            weights = self.model.pool_score(h[w, :n]).squeeze(-1).softmax(-1)
-            for i, v in enumerate((weights / weights.max()).tolist()):
-                out[start + i] = round(v, 4)
-        return out
-
-    @torch.no_grad()
-    def reconstruct(self, unit: Unit) -> list:
-        """For every character: what the model guesses there when its 5-char leaf list is hidden.
+    def reconstruct(self, unit) -> list:
+        """For every cell: the word the model guesses there when its 5-word leaf list is hidden.
 
         Each window is read five times; pass r hides every fifth leaf list starting
-        at r (20% of the text, spaced 20 characters apart, close to how the model
-        was pretrained), so five passes cover every leaf list.
-        Returns (guess, probability) pairs aligned with unit.text.
+        at r (20% of the words, spaced 20 words apart, close to how the model was
+        pretrained), so five passes cover every leaf list.
+        Takes a text, a Unit or a list of words; returns (guess, probability) pairs aligned
+        with its cells ("", 0.0 for an empty cell).
         """
-        texts = [t for _, _, t in unit_windows(unit) if t]
-        if not texts:
+        if isinstance(unit, (list, tuple)):
+            unit = Unit.from_values(unit)
+        windows = [words for _, _, words in unit_windows(unit)]
+        while windows and not _count(windows[-1]):
+            windows.pop()
+        if not windows:
             return []
-        base = torch.tensor([self.vocab.encode_window(t) for t in texts])  # [W, 125]
-        ids = base.repeat_interleave(BRANCH, 0)                             # [W*5, 125]
+        base = self.vocab.batch(windows, WINDOW)                            # [W, 125, MAX_WORD+1]
+        ids = base.repeat_interleave(BRANCH, 0)
+        present = ids[..., -1] != PAD
         group = torch.arange(WINDOW) // BRANCH                              # leaf list of each position
-        passes = torch.arange(BRANCH).repeat(len(texts))                    # pass r for each row
-        hidden = (group[None, :] % BRANCH == passes[:, None]) & (ids != PAD)
-        h, _ = self.model.encoder(ids.masked_fill(hidden, MASK))
-        p, k = self.model.lm_head(h).softmax(-1).max(-1)                    # [W*5, 125]
+        passes = torch.arange(BRANCH).repeat(len(windows))                  # pass r for each row
+        hidden = ((group[None, :] % BRANCH == passes[:, None]) & present).unsqueeze(-1)
+        masked = ids.masked_fill(hidden, PAD) + hidden * torch.tensor(self.vocab.MASK_ROW)
+        h, _ = self.model.encoder(masked)
+        logits = self.model.lm_head(h)
+        logits[..., :len(SPECIALS)] = float("-inf")                         # guesses are real words
+        p, k = logits.softmax(-1).max(-1)                                   # [W*5, 125]
         out = []
-        for w, text in enumerate(texts):
-            for i in range(len(text)):
+        for w, words in enumerate(windows):
+            for i, word in enumerate(words):
                 row = w * BRANCH + (i // BRANCH) % BRANCH
-                out.append((self.vocab.decode(k[row, i].item()), round(p[row, i].item(), 4)))
+                out.append((self.vocab.decode(k[row, i].item()), round(p[row, i].item(), 4))
+                           if word is not None else ("", 0.0))
         return out
 
     # --- trees --------------------------------------------------------------
 
-    def _describe(self, path, raw, text) -> dict:
-        emo, col, chars = raw["emo"], raw["col"], raw["chars"]
-        intensity = max(emo[:NEUTRAL]) if chars else 0.0
-        ranked = sorted(range(len(COLOURS)), key=lambda k: -col[k])
-        top, top_hex = self.palette[ranked[0]]
-        blend = [sum(col[k] * _rgb(hex_)[i] for k, (_, hex_) in enumerate(self.palette)) for i in range(3)]
-        return {
-            "path": list(path),
-            "text": text,
-            "chars": chars,
-            "emotions": {LABELS[k]: round(p, 4) for k, p in enumerate(emo)},
-            "detected": [LABELS[k] for k in range(len(LABELS)) if chars and emo[k] >= self.thresholds[k]],
-            "intensity": round(intensity, 4),
-            "colour": _hex(_rgb(top_hex), intensity),
-            "colour_name": top,
-            "blend": _hex(blend, intensity),
-            "palette": [{"hex": self.palette[k][1], "name": self.palette[k][0],
-                         "weight": round(col[k], 4)} for k in ranked if col[k] >= 0.02],
-        }
+    def _level_nodes(self, emo: np.ndarray, col: np.ndarray, words: np.ndarray) -> list:
+        """The description of every node on one level, computed for the whole level at once."""
+        intensity = np.where(words > 0, emo[:, :NEUTRAL].max(1), 0.0)
+        ranked = np.argsort(-col, axis=1, kind="stable")
+        blend = col @ self._palette_rgb
+        detected = (emo >= np.array(self.thresholds)) & (words > 0)[:, None]
+        out = []
+        for i in range(len(words)):
+            top, top_hex = self.palette[ranked[i, 0]]
+            out.append({
+                "words": int(words[i]),
+                "emotions": {LABELS[k]: round(float(p), 4) for k, p in enumerate(emo[i])},
+                "detected": [LABELS[k] for k in range(len(LABELS)) if detected[i, k]],
+                "intensity": round(float(intensity[i]), 4),
+                "colour": _hex(_rgb(top_hex), intensity[i]),
+                "colour_name": top,
+                "blend": _hex(blend[i], intensity[i]),
+                "palette": [{"hex": self.palette[k][1], "name": self.palette[k][0],
+                             "weight": round(float(col[i, k]), 4)} for k in ranked[i] if col[i, k] >= 0.02],
+            })
+        return out
 
-    def _tree(self, unit: Unit, raw: dict, focus=None, guesses=None) -> dict:
-        depth = unit.depth()
-        padded = unit.padded()
+    def tree(self, r: Readings, layer: int) -> dict:
+        """The nested tree of one layer's readings."""
+        levels = [self._level_nodes(r.emo[layer][level], r.col[layer][level], r.words[level])
+                  for level in range(r.depth)]
+        padded = r.cells + (None,) * (BRANCH ** r.depth - len(r.cells))
 
         def build(path):
-            start, size = unit.span(path)
-            text = unit.text[start:start + size]
-            if path in raw:
-                reading = raw[path]
-            elif size <= WINDOW:  # a window past the end of the text
-                reading = _EMPTY
-            else:  # above the window size: combine children by character count
-                kids = [build(path + (i,)) for i in range(BRANCH)]
-                n = sum(k["chars"] for k in kids)
-                reading = {"chars": n,
-                           "emo": [sum(k["_raw"]["emo"][i] * k["chars"] for k in kids) / max(1, n)
-                                   for i in range(len(LABELS))],
-                           "col": [sum(k["_raw"]["col"][i] * k["chars"] for k in kids) / max(1, n)
-                                   for i in range(len(COLOURS))]}
-                node = self._describe(path, reading, text)
-                node["_raw"], node["children"] = reading, kids
-                return node
-            node = self._describe(path, reading, text)
-            node["_raw"] = reading
-            if depth - len(path) > 1:
+            level, index = len(path), Unit.index_at(path) if path else 0
+            start, size = _span(path, r.depth)
+            node = {"path": list(path),
+                    "text": "".join(c for c in padded[start:start + size] if c is not None),
+                    **levels[level][index]}
+            if level < r.depth - 1:
                 node["children"] = [build(path + (i,)) for i in range(BRANCH)]
-            else:  # leaf list: each character carries its leaf's colour
-                node["characters"] = []
+            else:  # leaf list: each word carries its leaf's colour
+                node["cells"] = []
                 for i in range(BRANCH):
                     pos = start + i
-                    c = {"char": padded[pos], "colour": node["colour"], "pad": pos >= len(unit.text)}
-                    if focus is not None:
-                        c["focus"] = focus.get(pos, 0.0)
-                    if guesses is not None and pos < len(guesses):
-                        c["guess"], c["guess_p"] = guesses[pos]
-                    node["characters"].append(c)
+                    c = {"word": padded[pos] or "", "colour": node["colour"], "pad": padded[pos] is None}
+                    if r.focus is not None:
+                        c["focus"] = round(float(r.focus[pos]), 4)
+                    if r.guesses is not None and pos < len(r.guesses):
+                        c["guess"], c["guess_p"] = r.guesses[pos]
+                    node["cells"].append(c)
             return node
 
-        def strip(n):
-            n.pop("_raw", None)
-            for k in n.get("children", []):
-                strip(k)
-            return n
+        return build(())
 
-        return strip(build(()))
-
-    def analyse_layers(self, unit: Unit, focus: bool = True, guesses: bool = True) -> list:
+    def analyse_layers(self, unit, focus: bool = True, guesses: bool = True) -> list:
         """The Unit's tree as read after each layer: embeddings first, final layer last.
 
         Only the final tree carries focus and guesses.
         """
-        top_depth = min(unit.depth(), WINDOW_DEPTH)
-        windows, states, mask = self._read(unit)
-        guess = self.reconstruct(unit) if guesses else None
-        trees = []
-        for k in range(self.layers + 1):
-            last = k == self.layers
-            raw = self._nodes(windows, states[k], mask, top_depth) if windows else {}
-            f = self._focus(windows, states[k]) if (last and focus and windows) else None
-            trees.append(self._tree(unit, raw, f, guess if last else None))
-        return trees
+        r = self.readings(unit, focus=focus, guesses=guesses)
+        bare = Readings(r.depth, r.cells, r.words, r.emo, r.col)
+        return [self.tree(r if k == self.layers else bare, k) for k in range(self.layers + 1)]
 
-    def analyse(self, unit: Unit, layer: int | None = None, focus: bool = False,
+    def analyse(self, unit, layer: int | None = None, focus: bool = False,
                 guesses: bool = False) -> dict:
-        """The Unit's tree, down to its 5-character leaf lists, with emotions and colours per node.
+        """The Unit's tree, down to its 5-word leaf lists, with emotions and colours per node.
 
         layer:   read the model after this many transformer layers (None = all).
-        focus:   add each character's attention weight ("focus", 0-1).
-        guesses: add the model's fill-in guess for each character ("guess", "guess_p").
+        focus:   add each word's attention weight ("focus", 0-1).
+        guesses: add the model's fill-in guess for each word ("guess", "guess_p").
         """
         k = self.layers if layer is None else layer
-        windows, states, mask = self._read(unit)
-        raw = self._nodes(windows, states[k], mask, min(unit.depth(), WINDOW_DEPTH)) if windows else {}
-        f = self._focus(windows, states[k]) if (focus and windows) else None
-        return self._tree(unit, raw, f, self.reconstruct(unit) if guesses else None)
+        return self.tree(self.readings(unit, layers=k, focus=focus, guesses=guesses), k)
 
-    def colour_tree(self, unit: Unit) -> list:
-        """Nested lists shaped exactly like unit.to_nested(), with #RRGGBBAA in place of each character."""
+    def colour_tree(self, unit) -> list:
+        """Nested lists shaped like word_unit(unit).to_nested(), with #RRGGBBAA in place of each word."""
         def walk(node):
-            if "characters" in node:
-                return [c["colour"] for c in node["characters"]]
+            if "cells" in node:
+                return [c["colour"] for c in node["cells"]]
             return [walk(k) for k in node["children"]]
         return walk(self.analyse(unit))
 
@@ -226,17 +259,17 @@ def render_text(node, max_depth: int = 2, indent: int = 0) -> str:
              f"int {node['intensity']:.2f}  " + ", ".join(f"{e} {p:.2f}" for p, e in top) +
              f"  | {snippet!r}"]
     if indent < max_depth:
-        lines += [render_text(k, max_depth, indent + 1) for k in node.get("children", []) if k["chars"]]
+        lines += [render_text(k, max_depth, indent + 1) for k in node.get("children", []) if k["words"]]
     return "\n".join(lines)
 
 
 def render_html(tree: dict) -> str:
-    """Text coloured per 5-character leaf list (alpha = intensity), with hover details."""
+    """Text coloured per 5-word leaf list (alpha = intensity), with hover details."""
     spans = []
 
     def walk(n):
-        if "characters" in n:
-            if n["chars"]:
+        if "cells" in n:
+            if n["words"]:
                 tip = f"{n['colour']} {n['colour_name']} · " + ", ".join(
                     f"{e} {p:.2f}" for e, p in n["emotions"].items() if p >= 0.2)
                 spans.append(f'<span style="background:{n["colour"]}" title="{html.escape(tip)}">'

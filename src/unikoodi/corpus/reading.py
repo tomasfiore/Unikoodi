@@ -1,10 +1,20 @@
-"""Reading digested Units piece by piece, without loading them whole."""
+"""Reading digested Units piece by piece, without loading them whole.
+
+A digested collection is a .unit file with a text body: its UTF-8 text is the Unit's words
+joined, so it streams as plain text. The index's `start`/`length` are character offsets.
+"""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
 from ..unit import HEADER_SIZE, Unit
+
+
+def _text_body(unit_path: Path):
+    header = Unit.peek(unit_path)
+    if header.get("body", "text") != "text":
+        raise ValueError(f"{unit_path} holds packed cells, not text; load it with Unit.load")
 
 
 def iter_articles(unit_path: Path, wanted=None):
@@ -16,6 +26,7 @@ def iter_articles(unit_path: Path, wanted=None):
     decoder = codecs.getincrementaldecoder("utf-8")()
     buf, buf_start = "", 0  # buf holds characters buf_start .. buf_start+len(buf)
     remaining = len(wanted) if wanted is not None else None
+    _text_body(unit_path)
     with open(unit_path, "rb") as f, open(Path(unit_path).with_suffix(".index.jsonl"), encoding="utf-8") as index:
         f.seek(HEADER_SIZE)
         for n, line in enumerate(index):
@@ -51,6 +62,7 @@ def iter_chunks(unit_path: Path, size: int = 1 << 24):
     """The Unit's text in pieces of about `size` bytes, decoded incrementally."""
     import codecs
     decoder = codecs.getincrementaldecoder("utf-8")()
+    _text_body(unit_path)
     with open(unit_path, "rb") as f:
         f.seek(HEADER_SIZE)
         while data := f.read(size):
@@ -58,12 +70,10 @@ def iter_chunks(unit_path: Path, size: int = 1 << 24):
 
 
 def find_article(unit_path: Path, title: str):
-    """(index entry, article text) for a title, reading the Unit file once."""
+    """(index entry, article text) for a title, streaming only up to that article."""
     index_path = Path(unit_path).with_suffix(".index.jsonl")
     with open(index_path, encoding="utf-8") as f:
-        for line in f:
-            entry = json.loads(line)
-            if entry["title"].lower() == title.lower():
-                unit = Unit.load(unit_path, verify=False)
-                return entry, unit.text[entry["start"]:entry["start"] + entry["length"]]
+        for n, line in enumerate(f):
+            if json.loads(line)["title"].lower() == title.lower():
+                return next(iter_articles(unit_path, {n}))
     return None, None

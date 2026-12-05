@@ -12,7 +12,12 @@ SEPARATOR = "\n\n\n"  # between documents in a digested Unit
 
 
 class DocumentWriter:
-    """Documents into one .unit file plus its index (title, start, length, path per document).
+    """Documents into one .unit file plus its index, one JSON line per document:
+
+        title    the document's title ("" when it has none)
+        start    character offset of the document in the file's text, and `length` in characters
+        cell     index of its first word cell, and `cells` its number of words
+        path     the Unit path of its first word at the file's final depth
 
     Documents are "Title\\n\\nbody" (or just the body when there is no title), separated by
     SEPARATOR. Paths depend on the final depth, so they are added to the index on close.
@@ -36,17 +41,19 @@ class DocumentWriter:
         if self.count:
             self.writer.write(SEPARATOR)
         start = self.writer.write(doc)
-        self.index.write(json.dumps({"title": title, "start": start, "length": len(doc)}, ensure_ascii=False) + "\n")
+        cell = self.writer.last_cell
+        self.index.write(json.dumps({"title": title, "start": start, "length": len(doc), "cell": cell,
+                                     "cells": self.writer.cell_count() - cell}, ensure_ascii=False) + "\n")
         self.count += 1
 
     def close(self) -> dict:
         self.writer.close()
         self.index.close()
-        depth = Unit.depth_for(self.writer.length)
+        depth = self.writer.header["depth"]
         with open(self.index_tmp, encoding="utf-8") as src, open(self.index_path, "w", encoding="utf-8") as dst:
             for line in src:
                 entry = json.loads(line)
-                entry["path"] = list(Unit.path_at(entry["start"], depth))
+                entry["path"] = list(Unit.path_at(entry["cell"], depth))
                 dst.write(json.dumps(entry, ensure_ascii=False) + "\n")
         self.index_tmp.unlink()
         return self.writer.header
@@ -63,7 +70,7 @@ class DocumentWriter:
         self.abort() if exc_type else self.close()
 
 
-SHARD_CHARS = 5 ** 12  # 244,140,625 characters: each shard is a depth-12 Unit
+SHARD_CHARS = 5 ** 12  # 244,140,625 characters (about 50 million words, a depth-11 Unit) per shard
 
 
 MIN_FREE_BYTES = 3 * 2 ** 30  # stop digesting (cleanly) rather than fill the disk
@@ -110,7 +117,8 @@ def digest_documents(name: str, docs, out_dir: Path, extra: dict | None = None,
                 _check_disk(out_dir)
             if shard_chars and current.length >= shard_chars:
                 headers.append(current.close())
-                print(f"[{name}] shard {shard}: {headers[-1]['length']:,} chars, {total:,} documents so far, "
+                print(f"[{name}] shard {shard}: {headers[-1]['chars']:,} chars, {headers[-1]['length']:,} words, "
+                      f"{total:,} documents so far, "
                       f"{time.time() - t0:.0f}s", flush=True)
                 shard, current = shard + 1, None
     except DiskFull as e:
@@ -127,5 +135,6 @@ def digest_documents(name: str, docs, out_dir: Path, extra: dict | None = None,
     if current:
         headers.append(current.close())
     print(f"[{name}] done: {total:,} documents in {len(headers)} Unit(s), "
-          f"{sum(h['length'] for h in headers):,} characters, {time.time() - t0:.0f}s")
+          f"{sum(h['chars'] for h in headers):,} characters, {sum(h['length'] for h in headers):,} words, "
+          f"{time.time() - t0:.0f}s")
     return headers

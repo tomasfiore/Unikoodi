@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .. import paths
 from ..licences import book_copyright
-from ..unit import UnitWriter
+from ..unit import UnitWriter, header_chars
 from .text import _DISAMBIGUATION, book_text, clean_text, clean_wikitext, gutenberg_meta, repair_mojibake
 from .writers import DocumentWriter
 
@@ -75,8 +75,8 @@ def digest_wiki(name: str, out: Path | None = None, workers: int = 3, max_articl
             print(f"[{name}] {seen} pages read, {kept} articles, {doc.length / 1e6:.1f}M chars, "
                   f"{rate:.0f} pages/s", flush=True)
     header = doc.writer.header
-    print(f"[{name}] done: {kept} articles from {seen} pages, {header['length']:,} characters, "
-          f"depth {header['depth']}, {time.time() - t0:.0f}s -> {out}")
+    print(f"[{name}] done: {kept} articles from {seen} pages, {header_chars(header):,} characters, "
+          f"{header['length']:,} words, depth {header['depth']}, {time.time() - t0:.0f}s -> {out}")
     return header
 
 
@@ -118,7 +118,8 @@ def digest_books(out_dir: Path | None = None) -> list:
             w.write(book_text(raw))
         header = w.header
         headers.append(header)
-        print(f"{path.stem:<26} {header['length']:>9,} chars  depth {header['depth']:>2}  "
+        print(f"{path.stem:<26} {header_chars(header):>9,} chars {header['length']:>9,} words  "
+              f"depth {header['depth']:>2}  "
               f"{status:<13} {header['extra'].get('title', '')[:40]}")
     return headers
 

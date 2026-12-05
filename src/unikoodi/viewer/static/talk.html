@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talk through Units</title>
+<style>
+  :root { --bg: #f6f5f2; --panel: #fff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e2e0db; --accent: #3b5bdb; --you: #e8590c; --claude: #3b5bdb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 1rem; padding: .7rem 1.2rem; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 1.05rem; margin: 0; }
+  header a { color: var(--accent); font-size: 13px; }
+  header .grow { flex: 1; }
+  main { max-width: 1500px; margin: 0 auto; padding: 1rem 1.2rem 2rem; }
+  .cubes { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1rem; }
+  h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; margin: 0 0 .5rem; font-weight: 600; display: flex; gap: .6rem; align-items: center; }
+  h2 .who { width: .7rem; height: .7rem; border-radius: 50%; display: inline-block; }
+  h2 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .muted { color: var(--muted); }
+  .wrap { position: relative; border-radius: 10px; overflow: hidden; background: radial-gradient(circle at 50% 40%, #fff, #ecebe6); border: 1px solid var(--line); }
+  canvas { display: block; width: 100%; height: 460px; cursor: grab; touch-action: none; }
+  canvas.paint { cursor: crosshair; }
+  .tip { position: absolute; pointer-events: none; background: #1d1d1fe6; color: #fff; font: 12px/1.4 ui-monospace, monospace; padding: .35rem .5rem; border-radius: 6px; white-space: pre; transform: translate(12px, 12px); }
+  .text { margin-top: .6rem; font: 14px/1.55 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; min-height: 2.6rem; max-height: 9rem; overflow: auto; padding: .5rem .6rem; border-radius: 8px; background: #faf9f7; border: 1px solid var(--line); }
+  .text .p { border-radius: 3px; padding: 0 .15rem; color: #fff; }
+  textarea { width: 100%; min-height: 4.5rem; resize: vertical; font: 15px/1.5 ui-monospace, monospace; padding: .6rem; border: 1px solid var(--line); border-radius: 8px; margin-top: .6rem; }
+  .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-top: .5rem; }
+  button, select { font: inherit; padding: .35rem .8rem; border-radius: 7px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  button.primary { background: var(--you); color: #fff; border-color: var(--you); }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=color] { width: 2.4rem; height: 2rem; border: 1px solid var(--line); border-radius: 6px; padding: 2px; background: #fff; }
+  label.chk { display: inline-flex; gap: .3rem; align-items: center; color: var(--muted); }
+  .thread { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow: auto; }
+  .thread li { display: grid; grid-template-columns: 4.2rem 1fr auto; gap: .6rem; padding: .35rem .3rem; border-bottom: 1px solid var(--line); cursor: pointer; align-items: baseline; }
+  .thread li:hover { background: #f3f4ff; }
+  .thread li.on { background: #eef1ff; }
+  .thread .a { font-weight: 600; }
+  .thread .meta { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .err { color: #c92a2a; }
+  .status { font-size: 13px; }
+  .pulse { animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (max-width: 1000px) { .cubes { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Talk through Units</h1>
+  <span class="muted">every message is a Unit · each cell one word, or a colour you paint</span>
+  <span class="grow"></span>
+  <span class="status" id="status"></span>
+  <a href="/">viewer</a>
+</header>
+<main>
+  <div class="cubes">
+    <section>
+      <h2><span class="who" style="background:var(--you)"></span>You <span class="muted" id="youInfo"></span></h2>
+      <div class="wrap"><canvas id="you"></canvas><div class="tip" id="youTip" hidden></div></div>
+      <textarea id="msg" placeholder="Write here. Each word, space and mark becomes a cell of your cube. Ctrl+Enter sends."></textarea>
+      <div class="row">
+        <button class="primary" id="send">Send</button>
+        <label class="chk"><input type="checkbox" id="paint"> paint cells</label>
+        <input type="color" id="colour" value="#e8590c" aria-label="Paint colour">
+        <button id="unpaint">clear paint</button>
+        <span class="muted" style="font-size:12px">painting: click a cell to colour it, Alt-click to clear it</span>
+        <span class="err" id="err"></span>
+      </div>
+    </section>
+    <section>
+      <h2><span class="who" style="background:var(--claude)"></span>Claude <span class="muted" id="claudeInfo"></span></h2>
+      <div class="wrap"><canvas id="claude"></canvas><div class="tip" id="claudeTip" hidden></div></div>
+      <div class="text" id="claudeText"><span class="muted">Claude's replies appear here and in this cube.</span></div>
+    </section>
+  </div>
+  <section style="margin-top:1rem">
+    <h2>Thread <span class="muted">click a message to show it in its cube</span></h2>
+    <ul class="thread" id="thread"></ul>
+  </section>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const h = (tag, props = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'style') Object.assign(el.style, v);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null && v !== false) el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
+  return el;
+};
+
+// Words as the server splits them: runs of letters and digits, runs of whitespace, single marks.
+const TOKEN = /[\p{L}\p{N}_]+|\s+|[^\p{L}\p{N}_\s]/gu;
+const tokenize = text => text.match(TOKEN) || [];
+const CELLS = 5 ** 6;
+
+// ---------- how a cell looks ----------
+function hue(word) {                       // a stable colour per distinct word
+  let x = 2166136261;
+  for (const ch of word.toLowerCase()) x = Math.imul(x ^ ch.codePointAt(0), 16777619);
+  return (x >>> 0) % 360;
+}
+function cellStyle(v) {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'object' && v.colour) return { fill: v.colour, kind: 'colour', label: v.colour };
+  if (typeof v === 'boolean') return { fill: v ? '#2f9e44' : '#c92a2a', kind: 'bool', label: String(v) };
+  if (typeof v === 'number') return Number.isInteger(v)
+    ? { fill: '#7048e8', kind: 'int', label: String(v) } : { fill: `rgba(230,119,0,${0.3 + 0.7 * v})`, kind: 'unorm', label: v.toFixed(3) };
+  if (/^\s+$/.test(v)) return { fill: null, kind: 'space', label: v.replace(/ /g, '␣').replace(/\n/g, '⏎') };
+  if (/^\d+$/.test(v)) return { fill: '#1098ad', kind: 'number', label: v };
+  if (/^[\p{L}\p{N}_]+$/u.test(v)) return { fill: `hsl(${hue(v)} 62% 52%)`, kind: 'word', label: v };
+  return { fill: '#868e96', kind: 'mark', label: v };
+}
+
+// ---------- a cube: a depth-6 Unit as 25 x 25 x 25 cells ----------
+// Cell i has six base-5 path digits a.b.c.d.e.f at x = 5a+d, y = 5b+e, z = 5c+f: the first three
+// pick a 5x5x5 block (one 125-cell branch), the last three a cell inside it.
+const DIGITS = [], XYZ = new Uint8Array(CELLS * 3);
+for (let i = 0; i < CELLS; i++) {
+  const d = []; let n = i;
+  for (let k = 0; k < 6; k++) { d.unshift(n % 5); n = Math.floor(n / 5); }
+  DIGITS.push(d);
+  XYZ.set([5 * d[0] + d[3], 5 * d[1] + d[4], 5 * d[2] + d[5]], i * 3);
+}
+
+class Cube {
+  constructor(canvas, tip, { onPick } = {}) {
+    Object.assign(this, { canvas, tip, onPick, yaw: -0.65, pitch: 0.5, zoom: 1.6, drag: null, hover: -1, queued: false });
+    this.cells = []; this.styles = [];
+    this.px = new Float32Array(CELLS); this.py = new Float32Array(CELLS); this.pz = new Float32Array(CELLS);
+    this.size = new Float32Array(CELLS); this.order = Array.from({ length: CELLS }, (_, i) => i);
+    this.used = 0;
+    const cv = canvas;
+    cv.addEventListener('pointerdown', ev => { this.drag = { x: ev.clientX, y: ev.clientY, moved: false }; cv.setPointerCapture(ev.pointerId); });
+    cv.addEventListener('pointermove', ev => {
+      if (this.drag) {
+        const dx = ev.clientX - this.drag.x, dy = ev.clientY - this.drag.y;
+        if (Math.abs(dx) + Math.abs(dy) > 2) this.drag.moved = true;
+        this.yaw += dx * 0.008; this.pitch = Math.max(-1.5, Math.min(1.5, this.pitch + dy * 0.008));
+        this.drag.x = ev.clientX; this.drag.y = ev.clientY; this.tip.hidden = true; this.redraw(); return;
+      }
+      const i = this.pick(ev);
+      if (i !== this.hover) { this.hover = i; this.redraw(); }
+      this.showTip(ev, i);
+    });
+    cv.addEventListener('pointerup', ev => {
+      const click = this.drag && !this.drag.moved; this.drag = null;
+      if (click && this.onPick) this.onPick(this.pick(ev, true), ev);
+    });
+    cv.addEventListener('contextmenu', ev => { if (this.onPick) { ev.preventDefault(); this.onPick(this.pick(ev, true), { altKey: true }); } });
+    cv.addEventListener('pointerleave', () => { this.hover = -1; this.tip.hidden = true; this.redraw(); });
+    cv.addEventListener('wheel', ev => { ev.preventDefault(); this.zoom = Math.max(0.5, Math.min(8, this.zoom * Math.exp(-ev.deltaY * 0.0012))); this.redraw(); }, { passive: false });
+  }
+  set(cells) {
+    this.cells = cells; this.styles = cells.map(cellStyle);
+    this.used = cells.length;
+    this.redraw();
+  }
+  project() {
+    const cv = this.canvas, W = cv.width, H = cv.height;
+    // Up to 125 cells fit the first 5x5x5 block (one depth-3 branch): show just that block.
+    const span = this.used <= 125 ? 5 : 25, half = (span - 1) / 2;
+    const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
+    const scale = Math.min(W, H) / (25 * 1.6) * this.zoom * 25 / Math.max(span, 10), dist = 25 * 6;
+    for (let i = 0; i < CELLS; i++) {
+      const x = XYZ[i * 3] - half, y = XYZ[i * 3 + 1] - half, z = XYZ[i * 3 + 2] - half;
+      const x1 = x * cy + z * sy, z1 = -x * sy + z * cy, y1 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
+      const persp = dist / (dist + z2);
+      this.px[i] = W / 2 + x1 * scale * persp; this.py[i] = H / 2 + y1 * scale * persp;
+      this.pz[i] = z2; this.size[i] = scale * persp * 0.84;
+    }
+    this.order.sort((a, b) => this.pz[b] - this.pz[a]);
+    this.span = span;
+  }
+  redraw() { if (!this.queued) { this.queued = true; requestAnimationFrame(() => this.draw()); } }
+  draw() {
+    this.queued = false;
+    const cv = this.canvas, ctx = cv.getContext('2d'), dpr = window.devicePixelRatio || 1;
+    const w = Math.round(cv.clientWidth * dpr), hh = Math.round(cv.clientHeight * dpr);
+    if (cv.width !== w || cv.height !== hh) { cv.width = w; cv.height = hh; }
+    this.project();
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    for (const i of this.order) {
+      const inside = XYZ[i * 3] < this.span && XYZ[i * 3 + 1] < this.span && XYZ[i * 3 + 2] < this.span;
+      if (!inside) continue;
+      const s = this.size[i], st = this.styles[i];
+      if (!st || !st.fill) {                    // an empty cell, or whitespace: a faint dot
+        const d = Math.max(1, s * (st ? 0.3 : 0.16));
+        ctx.fillStyle = st ? '#0000003a' : '#0000001a';
+        ctx.fillRect(this.px[i] - d / 2, this.py[i] - d / 2, d, d);
+        continue;
+      }
+      ctx.fillStyle = st.fill;
+      ctx.fillRect(this.px[i] - s / 2, this.py[i] - s / 2, s, s);
+    }
+    if (this.hover >= 0) {
+      const i = this.hover, s = this.size[i];
+      ctx.strokeStyle = '#111'; ctx.lineWidth = 2 * dpr;
+      ctx.strokeRect(this.px[i] - s / 2, this.py[i] - s / 2, s, s);
+    }
+  }
+  pick(ev, any = false) {
+    const r = this.canvas.getBoundingClientRect(), dpr = this.canvas.width / r.width;
+    const mx = (ev.clientX - r.left) * dpr, my = (ev.clientY - r.top) * dpr;
+    for (let k = CELLS - 1; k >= 0; k--) {
+      const i = this.order[k];
+      if (XYZ[i * 3] >= this.span || XYZ[i * 3 + 1] >= this.span || XYZ[i * 3 + 2] >= this.span) continue;
+      if (!any && !this.styles[i]) continue;
+      const half = this.size[i] / 2;
+      if (Math.abs(mx - this.px[i]) <= half && Math.abs(my - this.py[i]) <= half) return i;
+    }
+    return -1;
+  }
+  showTip(ev, i) {
+    if (i < 0) { this.tip.hidden = true; return; }
+    const st = this.styles[i];
+    this.tip.textContent = `${st ? st.label : '(empty)'}   cell ${i}\npath ${DIGITS[i].join('.')}${st ? `\n${st.kind}` : ''}`;
+    const r = this.canvas.getBoundingClientRect();
+    this.tip.style.left = `${ev.clientX - r.left}px`; this.tip.style.top = `${ev.clientY - r.top}px`;
+    this.tip.hidden = false;
+  }
+}
+
+// ---------- the conversation ----------
+const S = { thread: [], paint: {}, shown: { you: null, claude: null }, sending: false };
+
+// Your message as cells: the words, then painted cells (cell -> colour) over them.
+function draftCells() {
+  const cells = tokenize($('msg').value);
+  for (const [i, colour] of Object.entries(S.paint)) {
+    while (cells.length <= +i) cells.push(null);
+    cells[+i] = { colour };
+  }
+  return cells;
+}
+function depthOf(n) { let d = 1; while (5 ** d < n) d++; return d; }
+
+const youCube = new Cube($('you'), $('youTip'), {
+  onPick: (i, ev) => {
+    if (!$('paint').checked || i < 0) return;
+    if (ev.altKey) delete S.paint[i]; else S.paint[i] = $('colour').value;
+    showDraft();
+  },
+});
+const claudeCube = new Cube($('claude'), $('claudeTip'));
+
+function showDraft() {
+  const cells = draftCells();
+  S.shown.you = null;
+  youCube.set(cells);
+  const painted = Object.keys(S.paint).length;
+  $('youInfo').textContent = cells.length
+    ? `writing · ${cells.length} cells · depth ${depthOf(cells.length)}${painted ? ` · ${painted} painted` : ''}`
+    : 'write below';
+  renderThread();
+}
+
+function showMessage(m) {
+  S.shown[m.author] = m.n;
+  const info = `#${m.n} · ${m.cells.length} cells · depth ${m.depth}${m.painted.length ? ` · ${m.painted.length} painted` : ''}`;
+  if (m.author === 'claude') {
+    claudeCube.set(m.cells);
+    $('claudeInfo').textContent = info;
+    $('claudeText').replaceChildren(...m.cells.map(c => c && typeof c === 'object' && c.colour
+      ? h('span', { class: 'p', style: { background: c.colour }, title: c.colour }, '■')
+      : typeof c === 'string' ? c : c === null ? '' : String(c)));
+  } else {
+    youCube.set(m.cells);
+    $('youInfo').textContent = info;
+  }
+  renderThread();
+}
+
+function renderThread() {
+  $('thread').replaceChildren(...S.thread.slice().reverse().map(m => h('li', {
+    class: S.shown[m.author] === m.n ? 'on' : '',
+    onclick: () => showMessage(m),
+  },
+  h('span', { class: 'a', style: { color: m.author === 'you' ? 'var(--you)' : 'var(--claude)' } }, m.author === 'you' ? 'You' : 'Claude'),
+  h('span', {}, m.text.length > 160 ? m.text.slice(0, 160) + '…' : m.text || '(painted cells only)'),
+  h('span', { class: 'meta' }, `${m.cells.length} cells · ${new Date(m.time * 1000).toLocaleTimeString()}`))));
+  const last = S.thread[S.thread.length - 1];
+  $('status').replaceChildren(!last ? h('span', { class: 'muted' }, 'no messages yet')
+    : last.author === 'you' ? h('span', { class: 'pulse', style: { color: 'var(--claude)' } }, 'Claude is reading your cube…')
+    : h('span', { class: 'muted' }, 'your turn'));
+}
+
+async function poll() {
+  try {
+    const res = await fetch(`/api/talk?since=${S.thread.length}`);
+    const fresh = await res.json();
+    if (!res.ok) throw new Error(fresh.error || res.statusText);
+    if (!fresh.length) return;
+    S.thread.push(...fresh);
+    const reply = fresh.filter(m => m.author === 'claude').pop();
+    if (reply) showMessage(reply);
+    else renderThread();
+  } catch (e) { /* the server is restarting */ }
+}
+
+async function send() {
+  const text = $('msg').value;
+  if (S.sending || (!text.trim() && !Object.keys(S.paint).length)) return;
+  S.sending = true; $('send').disabled = true; $('err').textContent = '';
+  try {
+    const res = await fetch('/api/talk', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, paint: S.paint }) });
+    const m = await res.json();
+    if (!res.ok) throw new Error(m.error || res.statusText);
+    $('msg').value = ''; S.paint = {};
+    await poll();
+    showMessage(S.thread.find(x => x.n === m.n) || m);
+  } catch (e) { $('err').textContent = e.message; }
+  finally { S.sending = false; $('send').disabled = false; }
+}
+
+$('msg').addEventListener('input', showDraft);
+$('msg').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
+$('send').onclick = send;
+$('paint').onchange = () => $('you').classList.toggle('paint', $('paint').checked);
+$('unpaint').onclick = () => { S.paint = {}; showDraft(); };
+window.addEventListener('resize', () => { youCube.redraw(); claudeCube.redraw(); });
+
+(async () => {
+  youCube.set([]); claudeCube.set([]);
+  await poll();
+  const mine = S.thread.filter(m => m.author === 'you').pop();
+  if (mine) showMessage(mine);
+  renderThread();
+  setInterval(poll, 1500);
+})();
+</script>
+</body>
+</html>

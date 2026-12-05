@@ -13,7 +13,7 @@ except ImportError:  # the [emotion] extra is not installed
 
 import unikoodi.emotion.train as T
 from unikoodi.emotion.config import COLOURS, LABELS
-from unikoodi.emotion.model import CharVocab, EmotionColourModel
+from unikoodi.emotion.model import EmotionColourModel, Vocab
 
 WORDS = "war love pain joy fear calm storm light dark hope".split()
 
@@ -36,13 +36,13 @@ def items(n, seed):
     return out
 
 
-VOCAB = CharVocab(sorted(set(" ".join(WORDS))))
+VOCAB = Vocab(sorted(set(" ".join(WORDS))), WORDS[:6] + [" "])  # some words unguessable
 BOOKS = [" ".join(WORDS * 40)]
 
 
 def tiny(seed):
     torch.manual_seed(seed)
-    return EmotionColourModel(len(VOCAB), d=16, layers=1, heads=2)
+    return EmotionColourModel(len(VOCAB), len(VOCAB.words), d=16, layers=1, heads=2)
 
 
 def interrupt_on(call: int, saved: list):
@@ -137,3 +137,35 @@ class ResumeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FaceTests(unittest.TestCase):
+    def test_faces_and_texts_train_together(self):
+        import numpy as np
+
+        from unikoodi.emotion import faces
+        torch.set_num_threads(1)
+        rng = np.random.default_rng(0)
+        train = items(20, 3) + [{"face": rng.integers(0, 255, (48, 48), dtype=np.uint8), "y": [0.0] * 8 + [1.0],
+                                 "src": "fer2013", "lang": "faces", "col": None, "m": faces.FACE_MASK}
+                                for _ in range(12)]
+        groups = T.plan_batches(train, 8, True)
+        self.assertTrue(all(len({"face" in train[j] for j in g}) == 1 for g in groups))  # one kind per batch
+        model = tiny(1)
+        model.add_pictures()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(T, "METRICS", Path(d) / "m.jsonl"), \
+                mock.patch.object(T, "LIVE", Path(d) / "live.pt"):
+            T.sft(model, VOCAB, train, train[:4] + train[-4:], 1, batch=8)
+        probs, _ = T.predict(model, train[-4:], VOCAB)
+        self.assertEqual(tuple(probs.shape), (4, len(LABELS)))
+
+    def test_face_tokens_follow_picture_paths(self):
+        import numpy as np
+
+        from unikoodi.emotion import faces
+        from unikoodi.unit import Unit
+        img = np.zeros((125, 125), np.uint8)
+        img[87, 31] = 255                                  # row 87, column 31
+        index = int(faces.tokens(img[None]).reshape(-1).argmax())
+        y, x = [int(d) for d in np.base_repr(87, 5).zfill(3)], [int(d) for d in np.base_repr(31, 5).zfill(3)]
+        self.assertEqual(Unit.path_at(index, 6), (y[0], x[0], y[1], x[1], y[2], x[2]))

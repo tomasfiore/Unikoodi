@@ -1,7 +1,7 @@
-"""Unit Arcade: a graphical window for Unit Rally and Unit Breaker.
+"""Unit Arcade: a graphical window for Unit Rally, Unit Breaker, Unit Chess and Unit Racer.
 
-The games are unchanged: their rules and their draw functions are the ones the terminal
-versions use. This module only swaps the curses screen for a pygame one (``PygameScreen``)
+Rally, Breaker and Chess are unchanged: their rules and their draw functions are the ones
+the terminal versions use. This module only swaps the curses screen for a pygame one (``PygameScreen``)
 with the same drawing calls, which paints the field Unit's cells instead of a 25 x 25
 summary, and it reads held keys directly, so two players can hold their keys at once.
 
@@ -9,6 +9,7 @@ summary, and it reads held keys directly, so two players can hold their keys at 
     python examples/unit_arcade.py             # choose a game
     python examples/unit_arcade.py rally       # or start one directly
     python examples/unit_arcade.py breaker
+    python examples/unit_arcade.py racer       # its own 625 x 625 monitor Unit, drawn 1:1
 
 Every frame is a depth-10 field Unit of 3125 x 3125 cells. The window shows it one level up,
 625 x 625 (every fifth cell each way: the Unit's last level dropped); Z turns on a lens that
@@ -24,6 +25,7 @@ import numpy as np
 import pygame
 import unit_breaker
 import unit_chess
+import unit_racer
 import unit_rally
 from unitgame import FINE, GLYPHS, SIDE, WIDTH, field_cells, field_view, load_records
 
@@ -40,12 +42,15 @@ SPECIAL = {pygame.K_UP: 259, pygame.K_DOWN: 258, pygame.K_LEFT: 260, pygame.K_RI
            pygame.K_KP_PLUS: ord("+"), pygame.K_KP_MINUS: ord("-")}
 GAMES = {  # module, new game, two lines for the chooser, whether held keys repeat every frame
     "rally": (unit_rally, lambda: (unit_rally.new_match(0, 3, screen=unit_rally.TITLE), load_records()),
-              "two paddles, first to 5", "1 player vs the computer, or 2 players", True),
+              "two paddles, first to 5", "you vs the computer, or 2 players", True),
     "breaker": (unit_breaker, lambda: unit_breaker.new_game(load_records(), True, screen=unit_breaker.TITLE),
-                "a slate and a wall of blocks", "five levels, five lives at most", True),
+                "a slate and a wall of blocks", "five levels, up to five lives", True),
     "chess": (unit_chess, lambda: unit_chess.new_game(load_records()),
-              "every position a 125-cell Unit", "5 levels, Paul Morphy, master games", False),
+              "every position a 125-cell Unit", "5 levels, Morphy, masters", False),
+    # The racer runs its own loop in this window (unit_racer.play): no start, tick or draw.
+    "racer": (unit_racer, None, "a 625 × 625 monitor Unit", "every process a Unit, five laps", True),
 }
+ACCENTS = ("cyan", "magenta", "yellow", "green")
 
 
 def shade(rgb, bold=False, dim=False, alpha=None):
@@ -246,7 +251,7 @@ class PygameScreen:
             glyph = GLYPHS.get(char)
             if glyph is None:
                 continue
-            for r, row in enumerate(glyph.nested_values()):      # a glyph is a Unit of bool cells
+            for r, row in enumerate(glyph.to_nested()):      # a glyph is a Unit of bool cells
                 for c, on in enumerate(row):
                     if on:
                         px = pygame.Rect((x + 6 * k + c) * self.cw, (y + r) * self.ch, self.cw, self.ch)
@@ -284,6 +289,8 @@ def key_codes(event) -> int | None:
 def play(window, scr, clock, name: str, fps: int, frames: int | None = None, script=None) -> bool:
     """Run one game until its menu quits (True) or the window closes (False)."""
     module, start, _, _, held = GAMES[name]
+    if start is None:                                      # a game with a loop of its own
+        return module.play(pygame, window, frames=frames, autopilot=bool(script))
     game, frame = start(), 0
     while frames is None or frame < frames:
         keys = set()
@@ -333,24 +340,27 @@ def chooser(window, scr, clock) -> str | None:
             if event.type == pygame.MOUSEBUTTONDOWN:
                 row = event.pos[1] // scr.ch
                 for i, name in enumerate(names):
-                    if 7 + 4 * i <= row < 10.5 + 4 * i:
+                    if 7 + 3.5 * i <= row < 10 + 3.5 * i:
                         return name
         window.fill(BACKGROUND)
-        scr.put(3, 26, "U N I T   A R C A D E", "yellow", True)
-        scr.put(5, 14, "games whose every frame is a Unit of 3125 × 3125 cells", None, dim=True)
+        middle = lambda text: (COLS - len(text)) / 2  # noqa: E731
+        title, sub = "U N I T   A R C A D E", "games whose every frame is a Unit"
+        scr.put(3, middle(title), title, "yellow", True)
+        scr.put(5, middle(sub), sub, None, dim=True)
         for i, name in enumerate(names):
             _, _, line, extra, _ = GAMES[name]
-            y = 7 + 4 * i
-            box = pygame.Rect(16 * scr.cw, y * scr.ch, 48 * scr.cw, int(3.5 * scr.ch))
+            y = 7 + 3.5 * i
+            box = pygame.Rect(9 * scr.cw, y * scr.ch, 62 * scr.cw, int(3 * scr.ch))
             hover = box.collidepoint(pygame.mouse.get_pos())
             pygame.draw.rect(window, FIELD if not hover else (24, 33, 58), box, border_radius=10)
-            pygame.draw.rect(window, PALETTE[("cyan", "magenta", "yellow")[i]], box, 2, border_radius=10)
-            scr.put(y + 0.6, 19, f"{i + 1}", "yellow", True)
-            scr.put(y + 0.6, 23, f"Unit {name.capitalize()}", ("cyan", "magenta", "yellow")[i], True)
-            scr.put(y + 1.6, 23, f"{line} · {extra}")
-        scr.put(21, 23, "1 / 2 / 3 or click to play · Q quits", "blue")
-        scr.put(22, 22, "W/S ↑/↓ ←/→ A/D move · P pause · U Units", "blue")
-        scr.put(23, 19, "Z: a lens on the full 3125 × 3125 cells (mouse)", "blue")
+            pygame.draw.rect(window, PALETTE[ACCENTS[i]], box, 2, border_radius=10)
+            scr.put(y + 0.4, 12, f"{i + 1}", "yellow", True)
+            scr.put(y + 0.4, 16, f"Unit {name.capitalize()}", ACCENTS[i], True)
+            scr.put(y + 1.4, 16, f"{line} · {extra}")
+        for row, text in ((22, f"1-{len(names)} or click to play · Q quits"),
+                          (23, "W/S ↑/↓ ←/→ A/D move · P pause · U Units"),
+                          (24, "Z: a lens on the full 3125 × 3125 cells (mouse)")):
+            scr.put(row, middle(text), text, "blue")
         pygame.display.flip()
         clock.tick(30)
 

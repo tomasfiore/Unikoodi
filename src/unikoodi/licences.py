@@ -39,7 +39,7 @@ SOURCES = {
         "Analysis and Emotion Detection. COLING 2020.",
         "https://github.com/Helsinki-NLP/XED", "attribution"),
     "brighter": Source(
-        "BRIGHTER (SemEval-2025 Task 11), English", "CC-BY-4.0", True,
+        "BRIGHTER (SemEval-2025 Task 11), 28 languages", "CC-BY-4.0", True,
         "Muhammad et al. (2025), BRIGHTER: BRIdging the Gap in Human-Annotated Textual Emotion "
         "Recognition Datasets for 28 Languages. ACL 2025.",
         "https://huggingface.co/datasets/brighter-dataset/BRIGHTER-emotion-categories", "attribution"),
@@ -83,6 +83,48 @@ SOURCES = {
         "All 415 surviving games of Paul Morphy, after Maroczy (1909) and Sergeant (1916, 1930).",
         "https://timkr.home.xs4all.nl/ChessTutor/morphy.htm",
         "the games are from 1846-1869; the collection carries no licence: not used for commercial training"),
+    "wikimedia-pictures": Source(
+        "Paintings and film stills from Wikimedia Commons", "per file: public domain, CC0, CC BY or CC BY-SA",
+        True, "Each picture's author and licence as Wikimedia Commons states them "
+        "(library/pictures/manifest.json).",
+        "https://commons.wikimedia.org",
+        "only freely licensed files are downloaded; CC BY / CC BY-SA files need their author credited "
+        "(and BY-SA the same licence when shared)"),
+    "tweet-eval": Source(
+        "TweetEval emotion (SemEval-2018 Affect in Tweets)", "unknown; tweets under Twitter/X terms", None,
+        "Barbieri et al. (2020), TweetEval; Mohammad et al. (2018), SemEval-2018 Task 1.",
+        "https://huggingface.co/datasets/cardiffnlp/tweet_eval",
+        "tweet texts belong to their authors: research use only"),
+    "empathetic-dialogues": Source(
+        "EmpatheticDialogues", "CC-BY-NC-4.0", False,
+        "Rashkin et al. (2019), Towards Empathetic Open-domain Conversation Models. ACL 2019.",
+        "https://github.com/facebookresearch/EmpatheticDialogues"),
+    "daily-dialog": Source(
+        "DailyDialog", "CC-BY-NC-SA-4.0", False,
+        "Li et al. (2017), DailyDialog: A Manually Labelled Multi-turn Dialogue Dataset. IJCNLP 2017.",
+        "http://yanran.li/dailydialog"),
+    "meld": Source(
+        "MELD (text of the dialogue lines)", "GPL-3.0 (annotations); lines from the TV series Friends", None,
+        "Poria et al. (2019), MELD: A Multimodal Multi-Party Dataset for Emotion Recognition in "
+        "Conversations. ACL 2019.",
+        "https://github.com/declare-lab/MELD",
+        "the dialogue itself is from a copyrighted TV series: research use only"),
+    "fer2013": Source(
+        "FER2013 facial expressions", "no licence stated; faces gathered from web image search", None,
+        "Goodfellow et al. (2013), Challenges in Representation Learning: A report on three machine "
+        "learning contests (ICML 2013 workshop).",
+        "https://www.kaggle.com/c/challenges-in-representation-learning-facial-expression-recognition-challenge",
+        "pictures of real people from the web: research use only, never redistributed"),
+    "affectnet": Source(
+        "AffectNet", "academic research only, by agreement with the authors", False,
+        "Mollahosseini, Hasani, Mahoor (2017), AffectNet: A Database for Facial Expression, Valence, "
+        "and Arousal Computing in the Wild.",
+        "http://mohammadmahoor.com/affectnet/", "only with your own signed agreement"),
+    "rafdb": Source(
+        "RAF-DB (basic emotions)", "non-commercial research only, by agreement with the authors", False,
+        "Li, Deng, Du (2017), Reliable Crowdsourcing and Deep Locality-Preserving Learning for "
+        "Expression Recognition in the Wild. CVPR 2017.",
+        "http://www.whdeng.cn/raf/model1.html", "only with your own signed agreement"),
     "dair-emotion": Source(
         "dair-ai/emotion", "educational and research purposes only", False,
         "Saravia et al. (2018), CARER: Contextualized Affect Representations for Emotion Recognition.",

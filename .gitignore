@@ -31,3 +31,6 @@ models/
 .vscode/
 .idea/
 .DS_Store
+
+# A local backup of the format-1 library headers (unikoodi corpus upgrade)
+library-format1-backup/

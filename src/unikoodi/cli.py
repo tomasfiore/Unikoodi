@@ -3,7 +3,9 @@
     unikoodi corpus  …    digest corpora into Units, read and analyse them    [corpus]
     unikoodi emotion …    train / run the emotion -> colour model              [emotion]
     unikoodi viewer  …    local web viewer for Units, the model and the cube   [viewer]
-    unikoodi image   …    a picture as a Unit and back                         [image]
+    unikoodi image   …    a picture fitted into a 5**m square Unit (lossy)     [image]
+    unikoodi picture …    a picture as a Unit and back, pixel for pixel        [image]
+    unikoodi talk    …    messages as Units: read, wait for and answer them (viewer: /talk)
     unikoodi info FILE    header of a .unit file
 
 Each command has its own --help. Brackets name the pip extra a command needs.
@@ -20,6 +22,8 @@ COMMANDS = {
     "emotion": ("unikoodi.emotion.cli", "emotion"),
     "viewer": ("unikoodi.viewer.server", "viewer"),
     "image": ("unikoodi.image", "image"),
+    "picture": ("unikoodi.picture", "image"),
+    "talk": ("unikoodi.talk", ""),
 }
 
 
@@ -53,7 +57,7 @@ def main(argv=None) -> int:
 
 
 # Top-level modules of the optional dependencies; a missing one means a missing extra.
-OPTIONAL = {"PIL", "torch", "pyarrow", "mwparserfromhell"}
+OPTIONAL = {"PIL", "numpy", "torch", "pyarrow", "mwparserfromhell"}
 
 
 if __name__ == "__main__":

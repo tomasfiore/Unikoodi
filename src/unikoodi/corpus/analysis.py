@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from ..unit import Unit
+from ..unit import Unit, header_chars
 from .reading import iter_articles, iter_chunks
 from .text import openings  # noqa: F401  (re-exported for colour_units callers)
 
@@ -35,7 +35,7 @@ def read_units(paths, model_path: Path, windows: int = 256, threads: int = 0) ->
         probs, cols = [], []
         with torch.no_grad():
             for i in range(0, len(texts), 64):
-                ids = torch.tensor([vocab.encode_window(t) for t in texts[i:i + 64]])
+                ids = vocab.batch(texts[i:i + 64], WINDOW)
                 e, c = model(ids)
                 probs += e.sigmoid().tolist()
                 cols += c.softmax(-1).tolist()
@@ -146,7 +146,7 @@ def corpus_stats(unit_path: Path, top: int = 30) -> dict:
     from collections import Counter
     unit_path = Path(unit_path)
     header = Unit.peek(unit_path)
-    depth, length = header["depth"], header["length"]
+    depth, cells = header["depth"], header["length"]
     BRANCH_SIZE = 5 ** (depth - 1)
     entries = [json.loads(line) for line in open(unit_path.with_suffix(".index.jsonl"), encoding="utf-8")]
     lengths = sorted(e["length"] for e in entries)
@@ -167,14 +167,14 @@ def corpus_stats(unit_path: Path, top: int = 30) -> dict:
     branches = []
     for b in range(5):
         lo, hi = b * BRANCH_SIZE, (b + 1) * BRANCH_SIZE
-        inside = [e for e in entries if lo <= e["start"] < hi]
-        branches.append({"branch": b, "chars": max(0, min(length, hi) - lo), "articles": len(inside),
+        inside = [e for e in entries if lo <= e.get("cell", e["start"]) < hi]
+        branches.append({"branch": b, "cells": max(0, min(cells, hi) - lo), "articles": len(inside),
                          "first": inside[0]["title"] if inside else None,
                          "last": inside[-1]["title"] if inside else None})
     return {
         "unit": unit_path.name, "source": header["extra"].get("source"), "articles": len(entries),
-        "characters": length, "depth": depth, "capacity": 5 ** depth,
-        "fill": length / 5 ** depth, "branch_size": BRANCH_SIZE,
+        "characters": header_chars(header), "cells": cells, "depth": depth, "capacity": 5 ** depth,
+        "fill": cells / 5 ** depth, "branch_size": BRANCH_SIZE,
         "article_length": {"median": pct(0.5), "mean": sum(lengths) / len(lengths), "p10": pct(0.1),
                            "p90": pct(0.9), "max": lengths[-1]},
         "longest": [(e["title"], e["length"]) for e in sorted(entries, key=lambda e: -e["length"])[:10]],
@@ -219,7 +219,7 @@ def corpus_emotions(unit_path: Path, model_path: Path, sample: int = 3000, seed:
     probs, cols = [], []
     with torch.no_grad():
         for i in range(0, len(rows), batch):
-            ids = torch.tensor([vocab.encode_window(t) for _, t in rows[i:i + batch]])
+            ids = vocab.batch([t for _, t in rows[i:i + batch]], WINDOW)
             e, c = model(ids)
             probs += e.sigmoid().tolist()
             cols += c.softmax(-1).tolist()
@@ -244,7 +244,7 @@ def corpus_emotions(unit_path: Path, model_path: Path, sample: int = 3000, seed:
                  for k in range(len(EMOTIONS))}
     branches = []
     for b in range(5):
-        members = [i for i in range(n) if rows[i][0]["start"] // branch_size == b]
+        members = [i for i in range(n) if rows[i][0].get("cell", rows[i][0]["start"]) // branch_size == b]
         if not members:
             branches.append({"branch": b, "articles": 0})
             continue
@@ -266,7 +266,7 @@ def corpus_emotions(unit_path: Path, model_path: Path, sample: int = 3000, seed:
 def render_stats(s: dict) -> str:
     al = s["article_length"]
     lines = [
-        f"{s['unit']}: {s['articles']:,} articles, {s['characters']:,} characters",
+        f"{s['unit']}: {s['articles']:,} articles, {s['characters']:,} characters, {s['cells']:,} word cells",
         f"Unit depth {s['depth']} ({s['capacity']:,} cells, {s['fill']:.1%} filled); "
         f"each top-level branch holds {s['branch_size']:,} cells",
         f"article length: median {al['median']:,}, mean {al['mean']:,.0f}, 10–90% {al['p10']:,}–{al['p90']:,}, "
@@ -281,7 +281,7 @@ def render_stats(s: dict) -> str:
         "branches:",
     ]
     for b in s["branches"]:
-        lines.append(f"  {b['branch']}: {b['chars']:>12,} chars  {b['articles']:>8,} articles  "
+        lines.append(f"  {b['branch']}: {b['cells']:>12,} cells  {b['articles']:>8,} articles  "
                      f"{b['first'] or '-'} … {b['last'] or '-'}")
     return "\n".join(lines)
 

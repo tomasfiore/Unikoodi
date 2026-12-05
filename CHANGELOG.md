@@ -7,25 +7,36 @@ All notable changes are listed here. The project follows [Semantic Versioning](h
 First public version.
 
 ### Added
-- `Unit`: immutable 5-ary tree over a string — paths, branches, split/merge, map/zip/reduce,
-  diff/patch, level similarity, search, numeric codes, JSON, SHA-256 digest.
-- Typed leaf cells (`unikoodi.cells`): integers 0–5, booleans, unorms (256 levels) and empty
-  cells stored as Private Use Area characters; `Unit.from_values`, `values`, `value`,
-  `with_value`, `nested_values`, `map_values`, `kinds`.
-- `.unit` file format: fixed 4096-byte JSON header plus UTF-8 text; `UnitWriter` for streaming,
-  `Unit.peek`, `Unit.annotate` (in-place header metadata), checksum verification.
-- Pictures as Units (`Unit.from_image`, `Unit.to_image`) with interleaved row/column paths and
-  `rgb64` / `rgb4096` / `gray256` alphabets.
+- `Unit`: immutable 5-ary tree of cells — paths, branches, split/merge, map/zip/reduce,
+  diff/patch, level similarity, search, JSON, compact bytes, SHA-256 digest.
+- Cells (`unikoodi.cells`): every leaf holds a word, an int of any size, a bool, a `Colour`
+  (RGB/RGBA, from hex codes), a unorm (0.0–1.0) or nothing. Text becomes word cells (runs of
+  letters and digits, runs of whitespace, single marks) and joins back exactly;
+  `Unit.from_values`, `Unit.from_chars`, `values`, `value`, `with_value`, `kinds`, `to_chars`.
+- `.unit` file format 2: fixed 4096-byte JSON header, then plain UTF-8 text for Units of
+  words or packed cells (run-length coded) for the rest; `UnitWriter` streams either,
+  `Unit.peek`, `Unit.annotate` (in-place header metadata), checksum verification. Format 1
+  files (one character per cell) still load; `unikoodi corpus upgrade` converts them in place.
+- Lossless pictures (`Unit.from_picture`, `Unit.to_picture`, `unikoodi picture`): 5 × 5 pixel
+  tiles on an interleaved-path grid, flat tiles as one `Colour` cell, the rest predicted
+  (median edge detector) and Rice-coded into one int cell per tile.
+- Fitted pictures (`Unit.from_image`, `Unit.to_image`): a 5^m square of palette `Colour`
+  cells in `rgb64` / `rgb4096` / `gray256`; `image.to_characters` for text models.
+- `scripts/download_pictures.py`: public-domain paintings and film stills from Wikimedia,
+  with each file's licence recorded.
 - `unikoodi.corpus`: Wikipedia, Project Gutenberg (55 languages), TinyStories, FineWeb-Edu and
   OpenWebText into Units with article indexes; sharding, disk guard, streaming readers,
   statistics, emotion analysis and colour annotation.
-- `unikoodi.emotion`: a Unit-path character transformer with three-stage training
-  (masked-group pretraining, supervised emotions + colours, REINFORCE), exact resume,
-  versioned checkpoints, per-node and per-layer analysis.
+- `unikoodi.emotion`: a transformer over a Unit's word cells (each word read from its
+  characters plus a hashed word embedding) with three-stage training (masked-word
+  pretraining, supervised emotions + colours, REINFORCE), exact resume, versioned
+  checkpoints, per-node and per-layer analysis, word fill-in guesses.
 - `unikoodi viewer`: local web viewer with tree traversal, layer-by-layer "thinking",
   live training charts and a 25 × 25 × 25 cube for text and pictures; a book picker
   (search, language and copyright filters) that pages through any book in
-  `unit_library/books/` one 15 625-character part at a time.
+  `unit_library/books/` one 15 625-word part at a time.
+- `examples/unit_racer.py`: a racing game whose 625 × 625 monitor is a depth-8 Unit and whose
+  every process (track, input, drivers, physics, contact, race, render) maps Units to Units.
 - `unikoodi` command line.
 - Commercially safe by default: `unikoodi.licences` records every data source's licence;
   emotion training uses only commercially usable data (GoEmotions, XED, public-domain books,

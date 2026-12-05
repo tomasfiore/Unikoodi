@@ -2,7 +2,7 @@
 
     config    paths, labels, colours, window size
     data      emotion datasets, NRC colour lexicon, books
-    model     character vocabulary, Unit-path transformer, save/load
+    model     word-cell vocabulary, Unit-path transformer, save/load
     train     pretraining, supervised training, REINFORCE, full run
     analyse   UnitColourer (trees per node and per layer) and renderers
 """

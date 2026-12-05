@@ -35,7 +35,8 @@ from pathlib import Path
 import unit_chess as chess
 
 from unikoodi import Unit, UnitWriter
-from unikoodi.cells import decode, encode
+from unikoodi.cells import decode_v1 as decode
+from unikoodi.cells import encode_v1 as encode
 
 LIBRARY = Path(__file__).resolve().parent.parent / "library" / "chess"
 MORPHY_DIR = LIBRARY / "morphy"
@@ -120,15 +121,15 @@ def write_pgn(games: list, path: Path) -> None:
         if "FEN" in h:
             lines += ['[SetUp "1"]', f'[FEN "{chess.to_fen(g["start"])}"]']
         pos, words = g["start"], []
-        white_first = decode(pos.text[chess.SIDE_CELL])
+        white_first = pos[chess.SIDE_CELL]
         number = chess.parse(pos)[5]
         for i, move in enumerate(g["moves"]):
             if (i == 0 and not white_first):
                 words.append(f"{number}...")
-            elif decode(pos.text[chess.SIDE_CELL]):
+            elif pos[chess.SIDE_CELL]:
                 words.append(f"{number}.")
             words.append(chess.san(pos, move))
-            if not decode(pos.text[chess.SIDE_CELL]):
+            if not pos[chess.SIDE_CELL]:
                 number += 1
             pos = chess.play(pos, move)
         result = h.get("Result", "*")
@@ -149,7 +150,7 @@ def morphy_positions(games: list):
     for gi, g in enumerate(games):
         pos = g["start"]
         for ply, move in enumerate(g["moves"]):
-            if decode(pos.text[chess.SIDE_CELL]) == g["white"]:
+            if pos[chess.SIDE_CELL] == g["white"]:
                 yield gi, pos, move, ply
             pos = chess.play(pos, move)
 
@@ -267,7 +268,7 @@ def _settled_material(child: Unit, us: bool) -> float:
 
 def move_table(pos: Unit) -> tuple:
     """(legal moves, feature rows) for the position's side to move."""
-    us = decode(pos.text[chess.SIDE_CELL])
+    us = pos[chess.SIDE_CELL]
     moves = chess.legal_moves(pos)
     rows = []
     for m in moves:
@@ -278,7 +279,7 @@ def move_table(pos: Unit) -> tuple:
 
 def _table_for(args):
     text, move = args
-    pos = Unit(text)
+    pos = Unit.from_values(map(decode, text))
     moves, rows = move_table(pos)
     return moves.index(move) if move in moves else -1, rows
 
@@ -312,7 +313,7 @@ def move_features(pos: Unit, move: tuple, settled: float, development: float) ->
 def _rows_for(args):
     """Everything learn() needs for one position: the index of Morphy's move, feature rows."""
     text, move = args
-    pos = Unit(text)
+    pos = Unit.from_values(map(decode, text))
     moves, rows = move_table(pos)
     full = [r + move_features(pos, m, r[0], r[1]) for m, r in zip(moves, rows)]
     return (moves.index(move) if move in moves else -1), full
@@ -327,7 +328,8 @@ def learn(games: list, workers: int = 8, log=print) -> dict:
 
     import torch
 
-    samples = [(pos.text, move, held_out(games[gi])) for gi, pos, move, ply in morphy_positions(games) if ply >= 6]
+    samples = [(pos.to_chars(), move, held_out(games[gi]))
+               for gi, pos, move, ply in morphy_positions(games) if ply >= 6]
     log(f"{len(samples)} positions where Morphy moved (after the first 6 plies)")
     fingerprint = hashlib.sha256(repr([(t, m) for t, m, _ in samples]).encode()).hexdigest()
     cache = MORPHY_DIR / "tables.pkl"
@@ -396,7 +398,7 @@ class MorphyEngine:
 
     def __init__(self, path: Path = MODEL, depth: int = 4, seconds: float = 5.0):
         header = Unit.peek(path)["extra"]
-        self.book = read_book(Unit.load(path, verify=False).text)
+        self.book = read_book(Unit.load(path, verify=False).to_chars())
         self.weights = [header["weights"][f] for f in FEATURES]
         self.move_weights = [header["weights"].get(f, 0.0) for f in MOVE_FEATURES]
         self.report, self.games = header.get("report", {}), header.get("games")
@@ -405,13 +407,13 @@ class MorphyEngine:
 
     def judge(self, pos: Unit) -> int:
         """The position's value for the side to move, in centipawn-like units."""
-        to_move = decode(pos.text[chess.SIDE_CELL])
+        to_move = pos[chess.SIDE_CELL]
         mover = features(pos, not to_move)                  # the side that just moved
         return int(-sum(w * f for w, f in zip(self.weights, mover)) * self.scale)
 
     def move_bonus(self, pos: Unit, move: tuple) -> float:
         """What Morphy liked about the kind of move, in the same units as judge()."""
-        us = decode(pos.text[chess.SIDE_CELL])
+        us = pos[chess.SIDE_CELL]
         child = chess.play(pos, move)
         settled = _settled_material(child, us)
         development = features(child, us, settled)[1]
@@ -495,10 +497,10 @@ def write_units(games: list, log=print) -> None:
     cube = 125 * 125
     titles, chunks = [], []
     for g in games:
-        pos, positions = g["start"], [g["start"].text]
+        pos, positions = g["start"], [g["start"].to_chars()]
         for move in g["moves"]:
             pos = chess.play(pos, move)
-            positions.append(pos.text)
+            positions.append(pos.to_chars())
         for start in range(0, len(positions), 125):          # a game per cube (rarely two)
             block = [p.ljust(125, EMPTY) for p in positions[start:start + 125]]
             block += [EMPTY * 125] * (125 - len(block))
@@ -506,9 +508,9 @@ def write_units(games: list, log=print) -> None:
             titles.append(game_title(g) + (f" (from ply {start})" if start else ""))
     with UnitWriter(folder / "morphy_games.unit", extra={
             "title": "Paul Morphy's games as positions", "kind": "chess-positions", "games": len(games),
-            "part_cells": cube, "sources": ["full-morphy", "pgnmentor"]}) as w:
+            "part_cells": cube, "sources": ["full-morphy", "pgnmentor"]}, cells=True) as w:
         for chunk in chunks:
-            w.write(chunk)
+            w.write(map(decode, chunk))
     with open(folder / "morphy_games.index.jsonl", "w", encoding="utf-8") as index:  # a title per cube
         for part, title in enumerate(titles):
             index.write(json.dumps({"title": title, "start": part * cube, "length": cube}, ensure_ascii=False) + "\n")
@@ -540,8 +542,9 @@ def build(log=print) -> dict:
     learned = learn(games, log=log)
     with UnitWriter(MODEL, extra={"kind": "morphy-engine", "games": len(games), "book_positions": len(book),
                                   "record_cells": RECORD, "features": FEATURES, **learned,
-                                  "sources": ["full-morphy", "pgnmentor"], "commercial_use": None}) as w:
-        w.write(book_text(book))
+                                  "sources": ["full-morphy", "pgnmentor"], "commercial_use": None},
+                    cells=True) as w:
+        w.write(map(decode, book_text(book)))
     log(f"saved {MODEL}")
     write_units(games, log)
     return learned

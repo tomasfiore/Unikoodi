@@ -26,7 +26,7 @@ classifiers = [
 dependencies = []  # the Unit core is pure Python
 
 [project.optional-dependencies]
-image = ["pillow>=10"]
+image = ["pillow>=10", "numpy>=1.24"]  # numpy: the lossless picture codec
 corpus = ["mwparserfromhell>=0.6", "pyarrow>=14"]
 emotion = ["torch>=2.2", "pyarrow>=14"]
 viewer = ["unikoodi[emotion,image]"]

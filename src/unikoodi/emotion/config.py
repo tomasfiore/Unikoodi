@@ -13,8 +13,8 @@ LIVE = MODEL_DIR / "live.pt"
 FINAL = MODEL_DIR / "emotion_color.pt"
 
 WINDOW_DEPTH = 3
-WINDOW = BRANCH ** WINDOW_DEPTH  # 125 characters: the model reads one depth-3 branch at a time
-SEGMENT = BRANCH ** 2            # training inputs are trimmed to whole 25-character branches
+WINDOW = BRANCH ** WINDOW_DEPTH  # 125 words: the model reads one depth-3 branch at a time
+SEGMENT = BRANCH ** 2            # training inputs are trimmed to whole 25-word branches
 
 EMOTIONS = ["anger", "anticipation", "disgust", "fear", "joy", "sadness", "surprise", "trust"]
 LABELS = EMOTIONS + ["neutral"]
@@ -67,7 +67,8 @@ def palette(licence_mode: str | None = "commercial") -> list:
 LICENCE_SOURCES = {
     "commercial": ["goemotions", "xed", "brighter", "gutenberg", "wikipedia"],
     "research": ["goemotions", "xed", "brighter", "gutenberg", "wikipedia", "dair-emotion", "nrc-colour",
-                 "nrc-emotion"],
+                 "nrc-emotion", "tweet-eval", "empathetic-dialogues", "daily-dialog", "meld",
+                 "fer2013", "affectnet", "rafdb"],
 }
 
 # GoEmotions' 28 labels mapped onto Plutchik's wheel.

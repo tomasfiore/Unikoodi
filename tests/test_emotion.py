@@ -10,17 +10,17 @@ except ImportError:  # the [emotion] extra is not installed
 
 from unikoodi.emotion.analyse import UnitColourer
 from unikoodi.emotion.config import COLOURS, LABELS, WINDOW
-from unikoodi.emotion.model import CharVocab, EmotionColourModel, load, save, unit_windows
+from unikoodi.emotion.model import MAX_WORD, EmotionColourModel, Vocab, load, save, unit_windows, word_unit
 from unikoodi.unit import Unit
 
-TEXTS = ["", "hi", "I love you so much, but the war took everything.", "x" * 125, "y" * 126,
-         "Sota vei kaiken. " * 20]
+TEXTS = ["", "hi", "I love you so much, but the war took everything.", "x " * 62 + "x", "y " * 63,
+         "Sota vei kaiken. " * 20, "a" * 40 + " short"]
 
 
 def tiny_colourer(tmp: Path) -> UnitColourer:
     torch.manual_seed(0)
-    vocab = CharVocab(sorted(set("".join(TEXTS) + "abcdefghijklmnopqrstuvwxyz ,.")))
-    model = EmotionColourModel(len(vocab), d=32, layers=2, heads=2)
+    vocab = Vocab(sorted(set("".join(TEXTS) + "abcdefghijklmnopqrstuvwxyz ,.")), ["love", "war", " ", "."])
+    model = EmotionColourModel(len(vocab), len(vocab.words), d=32, layers=2, heads=2)
     path = tmp / "tiny.pt"
     save(model, vocab, path, extra={"stage": "test"}, quiet=True)
     return UnitColourer(path)
@@ -45,9 +45,9 @@ class ModelTests(unittest.TestCase):
 
     def test_unit_windows_cover_text(self):
         for text in TEXTS:
-            u = Unit(text)
+            u = Unit(text)  # the model reads words
             windows = unit_windows(u)
-            self.assertEqual("".join(t for _, _, t in windows), text)
+            self.assertEqual("".join("".join(w) for _, _, w in windows), text)
             for prefix, start, _ in windows:
                 self.assertEqual(len(prefix), max(0, u.depth() - 3))
                 if prefix:
@@ -57,11 +57,11 @@ class ModelTests(unittest.TestCase):
         for text in TEXTS:
             u = Unit(text)
             tree = self.colourer.analyse(u)
-            self.assertEqual(tree["chars"], len(text))
+            self.assertEqual(tree["words"], len(u))
             shape = self.colourer.colour_tree(u)
 
             def same_shape(a, b):
-                if isinstance(b, str):
+                if not isinstance(b, list):  # a word, or None for padding
                     self.assertRegex(a, r"^#[0-9A-F]{8}$")
                     return
                 self.assertEqual(len(a), len(b))
@@ -70,13 +70,13 @@ class ModelTests(unittest.TestCase):
 
             same_shape(shape, u.to_nested())
 
-            def check(node, u=u, text=text):
+            def check(node, u=u):  # trees follow the word Unit
                 start, size = u.span(tuple(node["path"]))
-                self.assertEqual(node["text"], text[start:start + size])
+                self.assertEqual(node["text"], "".join(u.cells[start:start + size]))
                 self.assertEqual(set(node["emotions"]), set(LABELS))
                 self.assertLessEqual(len(node["palette"]), len(COLOURS))
                 for k in node.get("children", []):
-                    check(k, u, text)
+                    check(k, u)
 
             check(tree)
 
@@ -91,7 +91,7 @@ class ModelTests(unittest.TestCase):
         for text in TEXTS[1:4]:
             u = Unit(text)
             tree = self.colourer.analyse(u)
-            ids = torch.tensor([self.colourer.vocab.encode_window(text)])
+            ids = self.colourer.vocab.batch([text], WINDOW)
             with torch.no_grad():
                 emo, _ = self.colourer.model(ids)
             for k, label in enumerate(LABELS):
@@ -100,30 +100,52 @@ class ModelTests(unittest.TestCase):
     def test_focus_and_guesses(self):
         u = Unit(TEXTS[2])
         tree = self.colourer.analyse(u, focus=True, guesses=True)
-        chars = []
+        cells = []
 
         def walk(n):
-            if "characters" in n:
-                chars.extend(n["characters"])
+            if "cells" in n:
+                cells.extend(n["cells"])
             else:
                 for k in n["children"]:
                     walk(k)
 
         walk(tree)
-        real = [c for c in chars if not c["pad"]]
-        self.assertEqual("".join(c["char"] for c in real), TEXTS[2])
+        real = [c for c in cells if not c["pad"]]
+        self.assertEqual("".join(c["word"] for c in real), TEXTS[2])
         self.assertTrue(all(0 <= c["focus"] <= 1 for c in real))
         self.assertAlmostEqual(max(c["focus"] for c in real), 1.0, places=3)
         self.assertTrue(all("guess" in c for c in real))
+        self.assertTrue(all(c["guess"] in self.colourer.vocab.words for c in real))
 
     def test_long_unit_aggregates_children(self):
-        u = Unit("joy " * 100)  # 400 chars: depth 4, four windows hold text
+        u = Unit("joy " * 200)  # 400 words: depth 4, four windows hold words
         tree = self.colourer.analyse(u)
         kids = tree["children"]
-        self.assertEqual([k["chars"] for k in kids], [125, 125, 125, 25, 0])
-        weighted = sum(k["emotions"]["joy"] * k["chars"] for k in kids) / 400
+        self.assertEqual([k["words"] for k in kids], [125, 125, 125, 25, 0])
+        weighted = sum(k["emotions"]["joy"] * k["words"] for k in kids) / 400
         self.assertAlmostEqual(tree["emotions"]["joy"], weighted, places=3)
         self.assertEqual(kids[4]["intensity"], 0.0)
+
+
+class VocabTests(unittest.TestCase):
+    def test_rows_spell_words_and_hash_them(self):
+        v = Vocab("abcdefghijklmnopqrstuvwxyz", ["the"])
+        row = v.row("cat")
+        self.assertEqual(len(row), MAX_WORD + 1)
+        self.assertEqual(row[:4], [v.stoi["c"], v.stoi["a"], v.stoi["t"], 0])
+        self.assertGreaterEqual(row[-1], 2)                       # 0 = padding, 1 = mask
+        long = v.row("a" * 12 + "b" * 10 + "wxyz")
+        self.assertEqual(long[12:MAX_WORD], [v.stoi[c] for c in "wxyz"])  # keeps the ending
+        self.assertEqual(v.target("the"), 3)
+        self.assertEqual(v.target("cat"), 1)                      # not guessable: UNK
+        b = v.batch(["the cat", "a"])
+        self.assertEqual(tuple(b.shape), (2, 25, MAX_WORD + 1))   # one 25-word branch
+        self.assertTrue((b[1, 1:, -1] == 0).all())
+
+    def test_word_unit_reads_cells_as_words(self):
+        self.assertEqual(word_unit("hi there").cells, ("hi", " ", "there"))
+        typed = Unit.from_values(["K", True, 3, None, "x"])
+        self.assertEqual(word_unit(typed).cells[:3], ("K", "\ue011", "\ue003"))
 
 
 class EmotionColourTargetTests(unittest.TestCase):

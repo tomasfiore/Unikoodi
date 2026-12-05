@@ -1,10 +1,12 @@
-"""Pictures as Units: any common image format <-> a compressed one-character-per-pixel string.
+"""Pictures as Units, fitted to a 5**m square: one Colour cell per pixel (lossy).
 
     unit = Unit.from_image("photo.jpg")                 # 125 x 125, 64 colours -> depth-6 Unit
     unit = Unit.from_image("photo.png", side=625, mode="rgb4096")
     unit.to_image(scale=4).save("back.png")
 
     unikoodi image photo.jpg --side 125 --mode rgb64 --out photo.unit --preview p.png
+
+For an exact copy of a picture at its own size, use Unit.from_picture (unikoodi.picture).
 
 Layout
 ------
@@ -15,20 +17,19 @@ The picture is fitted (aspect kept, letterboxed) into a square of side 5**m, so 
 
 so every two levels of the tree split an area of the picture into a 5 x 5 grid: each
 node is a square tile, each depth-2 node a 5 x 5 pixel tile, and nearby pixels share
-branches the way nearby characters do in a text Unit.
+branches the way nearby words do in a text Unit.
 
-Compression
------------
-Besides shrinking to 5**m pixels a side, each pixel becomes one character of a mode's
-alphabet (the alphabets don't overlap, and none contains the Unit pad " "):
+Colours
+-------
+Each pixel is one Colour cell, reduced to a mode's palette:
 
-    rgb64     2 bits per channel, Floyd-Steinberg dithered   Base64 letters (ASCII)    1 byte/pixel
-    rgb4096   4 bits per channel                             CJK U+4E00..U+4EFF+...    3 bytes/pixel
-    gray256   8-bit grey                                     Braille U+2800..U+28FF    3 bytes/pixel
+    rgb64     2 bits per channel, Floyd-Steinberg dithered from 125 px
+    rgb4096   4 bits per channel
+    gray256   8-bit grey
 
-Decoding finds the mode from the characters, so a Unit carries everything needed to
-redraw its picture. Reads whatever Pillow opens: PNG, JPEG, GIF (first frame), BMP,
-WebP, TIFF, ICO, AVIF and more.
+`to_characters` spells a picture Unit as one character per pixel from the mode's
+alphabet (Base64 letters, CJK U+4E00.., Braille U+2800..), for models that read text.
+Reads whatever Pillow opens: PNG, JPEG, GIF (first frame), BMP, WebP, TIFF, ICO, AVIF and more.
 """
 from __future__ import annotations
 
@@ -36,6 +37,7 @@ import argparse
 from functools import cache, lru_cache
 from pathlib import Path
 
+from .cells import Colour
 from .unit import BRANCH, Unit
 
 SIDES = [BRANCH ** m for m in range(1, 6)]  # 5, 25, 125, 625, 3125
@@ -43,24 +45,31 @@ B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 LEVELS4 = (0, 85, 170, 255)                 # the four values of a 2-bit channel
 
 MODES = {
-    # mode: (alphabet size, character for value v)
+    # mode: (palette size, character for palette index v)
     "rgb64": (64, lambda v: B64[v]),
     "rgb4096": (4096, lambda v: chr(0x4E00 + v)),
     "gray256": (256, lambda v: chr(0x2800 + v)),
 }
 
 
-def _decode_char(c: str):
-    """(mode, value) of one pixel character."""
-    o = ord(c)
-    if 0x4E00 <= o < 0x4E00 + 4096:
-        return "rgb4096", o - 0x4E00
-    if 0x2800 <= o < 0x2900:
-        return "gray256", o - 0x2800
-    i = B64.find(c)
-    if i >= 0:
-        return "rgb64", i
-    raise ValueError(f"{c!r} is not a pixel character")
+def _quantise(rgb, mode: str) -> int:
+    """Palette index of an (r, g, b) colour in `mode`."""
+    r, g, b = rgb[:3]
+    if mode == "rgb64":
+        q = lambda c: (c * 3 + 127) // 255  # noqa: E731
+        return (q(r) << 4) | (q(g) << 2) | q(b)
+    if mode == "rgb4096":
+        q = lambda c: (c * 15 + 127) // 255  # noqa: E731
+        return (q(r) << 8) | (q(g) << 4) | q(b)
+    return (r * 299 + g * 587 + b * 114 + 500) // 1000
+
+
+def _palette_colour(v: int, mode: str) -> Colour:
+    if mode == "rgb64":
+        return Colour(LEVELS4[v >> 4], LEVELS4[(v >> 2) & 3], LEVELS4[v & 3])
+    if mode == "rgb4096":
+        return Colour((v >> 8) * 17, ((v >> 4) & 15) * 17, (v & 15) * 17)
+    return Colour(v, v, v)
 
 
 @cache
@@ -115,9 +124,9 @@ def _palette64():
     return pal
 
 
-def image_to_text(source, side: int = 125, mode: str = "rgb64", background=(0, 0, 0),
-                  dither: bool | None = None) -> str:
-    """The picture as 25**m characters (side = 5**m), one per pixel, in Unit path order.
+def image_to_colours(source, side: int = 125, mode: str = "rgb64", background=(0, 0, 0),
+                     dither: bool | None = None) -> list:
+    """The picture as 25**m Colour cells (side = 5**m), one per pixel, in Unit path order.
 
     `dither` (rgb64 only) trades exact colours for smooth gradients; by default it is on
     from 125 pixels a side, where the eye averages the pattern, and off below.
@@ -126,7 +135,6 @@ def image_to_text(source, side: int = 125, mode: str = "rgb64", background=(0, 0
         raise ValueError(f"mode must be one of {sorted(MODES)}")
     from PIL import Image
     img = _fit(_open(source), side, tuple(background))
-    _, char = MODES[mode]
     if dither is None:
         dither = side >= 125
     if mode == "rgb64":
@@ -134,55 +142,54 @@ def image_to_text(source, side: int = 125, mode: str = "rgb64", background=(0, 0
                               dither=Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE)
         px = values.load()
         value = lambda y, x: px[x, y]  # noqa: E731
-    elif mode == "rgb4096":
-        px = img.load()
-        q = lambda c: (c * 15 + 127) // 255  # noqa: E731
-        value = lambda y, x: (q(px[x, y][0]) << 8) | (q(px[x, y][1]) << 4) | q(px[x, y][2])  # noqa: E731
     else:
-        px = img.convert("L").load()
-        value = lambda y, x: px[x, y]  # noqa: E731
-    return "".join(char(value(y, x)) for y, x in pixel_order(side))
+        px = img.load()
+        value = lambda y, x: _quantise(px[x, y], mode)  # noqa: E731
+    palette = {}
+    out = []
+    for y, x in pixel_order(side):
+        v = value(y, x)
+        c = palette.get(v)
+        if c is None:
+            c = palette[v] = _palette_colour(v, mode)
+        out.append(c)
+    return out
 
 
-def text_to_image(text: str, background=(0, 0, 0)):
-    """Redraw a picture Unit's text. Missing pixels (a shortened text) take `background`."""
+def colours_to_image(cells, background=(0, 0, 0)):
+    """Redraw a picture Unit's cells. Missing pixels (empty or past the end) take `background`."""
     from PIL import Image
-    depth = Unit.depth_for(len(text))
+    cells = list(cells)
+    depth = Unit.depth_for(len(cells))
     side = BRANCH ** ((depth + 1) // 2)
-    pixels = [tuple(background)] * (side * side)
-    mode = None
-    for i, c in enumerate(text):
-        if c == " ":
-            continue
-        m, v = _decode_char(c)
-        if mode is None:
-            mode = m
-        elif m != mode:
-            raise ValueError(f"mixed pixel alphabets ({mode} and {m})")
-        if m == "rgb64":
-            pixels[i] = (LEVELS4[v >> 4], LEVELS4[(v >> 2) & 3], LEVELS4[v & 3])
-        elif m == "rgb4096":
-            pixels[i] = ((v >> 8) * 17, ((v >> 4) & 15) * 17, (v & 15) * 17)
-        else:
-            pixels[i] = (v, v, v)
-    img = Image.new("RGB", (side, side))
+    img = Image.new("RGB", (side, side), tuple(background))
     px = img.load()
-    for i, (y, x) in enumerate(pixel_order(side)):
-        px[x, y] = pixels[i]
+    for (y, x), c in zip(pixel_order(side), cells):
+        if c is None:
+            continue
+        if not isinstance(c, Colour):
+            raise ValueError(f"a picture cell must be a Colour, not {c!r}")
+        px[x, y] = c[:3]
     return img
 
 
 def from_image(source, side: int = 125, mode: str = "rgb64", background=(0, 0, 0),
                dither: bool | None = None) -> Unit:
     """A Unit holding the picture: see the module docstring for layout and modes."""
-    return Unit(image_to_text(source, side, mode, background, dither))
+    return Unit._make(image_to_colours(source, side, mode, background, dither))
 
 
 def to_image(unit: Unit, scale: int = 1, background=(0, 0, 0)):
     """The picture a Unit holds, optionally enlarged `scale` times with crisp pixels."""
     from PIL import Image
-    img = text_to_image(unit.text, background)
+    img = colours_to_image(unit.cells, background)
     return img.resize((img.width * scale, img.height * scale), Image.Resampling.NEAREST) if scale > 1 else img
+
+
+def to_characters(unit: Unit, mode: str = "rgb64") -> str:
+    """One character per pixel from the mode's alphabet (empty cells become spaces)."""
+    _, char = MODES[mode]
+    return "".join(" " if c is None else char(_quantise(c, mode)) for c in unit.cells)
 
 
 def main(argv=None):
@@ -197,9 +204,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     unit = from_image(args.image, args.side, args.mode)
     size = Path(args.image).stat().st_size
-    utf8 = len(unit.text.encode("utf-8"))
-    print(f"{args.image}: {unit.depth()}-deep Unit, {len(unit):,} pixels as characters, "
-          f"{utf8:,} bytes UTF-8 ({utf8 / size:.1%} of the {size:,}-byte file)")
+    packed = len(unit.to_bytes())
+    print(f"{args.image}: {unit.depth()}-deep Unit, {len(unit):,} Colour cells, "
+          f"{packed:,} bytes packed ({packed / size:.1%} of the {size:,}-byte file)")
     if args.out:
         unit.save(args.out)
         print(f"wrote {args.out}")

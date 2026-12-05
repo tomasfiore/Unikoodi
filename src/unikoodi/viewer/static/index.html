@@ -45,7 +45,7 @@
   .tile .idx { font: 600 12px ui-monospace, monospace; opacity: .75; }
   .tile .txt { font: 14px/1.35 ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; flex: 1; }
   .tile .meta { font-size: 12px; }
-  .tile.char .txt { font-size: 52px; line-height: 1.1; text-align: center; flex: 0; padding-top: .4rem; }
+  .tile.char .txt { font-size: 52px; line-height: 1.1; text-align: center; flex: 0; padding-top: .4rem; word-break: normal; overflow-wrap: anywhere; }
   .tile .focusbar { height: 6px; border-radius: 3px; background: #0003; overflow: hidden; }
   .tile .focusbar i { display: block; height: 100%; background: var(--accent); }
   .tile .guess { font: 13px ui-monospace, monospace; }
@@ -59,10 +59,12 @@
   .swatch { width: 100%; height: 74px; border-radius: 10px; background: var(--check); border: 1px solid var(--line); position: relative; overflow: hidden; }
   .swatch div { position: absolute; inset: 0; transition: background .25s; }
   .hex { font: 600 15px ui-monospace, monospace; }
-  .bars { display: grid; grid-template-columns: 6.3rem 1fr 2.8rem; gap: .25rem .5rem; align-items: center; font-size: 13px; }
-  .bar { height: 10px; background: #eee; border-radius: 5px; overflow: hidden; }
-  .bar i { display: block; height: 100%; background: #555; transition: width .25s; }
-  .bar i.det { background: var(--accent); }
+  .bars { display: grid; grid-template-columns: 7.4rem 1fr 2.8rem; gap: .25rem .5rem; align-items: center; font-size: 13px; }
+  .bars .emo { display: flex; align-items: center; gap: .35rem; white-space: nowrap; }
+  .bars .emo.det { font-weight: 700; }
+  .ebar { position: relative; height: 14px; background: #eee; border-radius: 5px; overflow: hidden; }
+  .ebar i { position: absolute; left: 0; top: 0; height: 10px; border-radius: 5px; transition: width .25s, opacity .25s; }
+  .ebar b { position: absolute; left: 0; bottom: 0; height: 3px; border-radius: 2px; transition: width .25s; }
   .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
   .chip { display: inline-block; width: .9rem; height: .9rem; border-radius: 3px; border: 1px solid #0002; vertical-align: -2px; margin-right: .3rem; }
   .stages { display: grid; grid-template-columns: 5.5rem 1fr 6rem; gap: .35rem .6rem; align-items: center; font-size: 13px; }
@@ -125,7 +127,7 @@
       <div class="row">
         <select id="ckpt" aria-label="Model checkpoint"></select>
         <button class="primary" id="go">Analyse</button>
-        <button id="sample" title="Load a random 15 625-character stretch of Wikipedia: fills the whole cube">random Wikipedia</button>
+        <button id="sample" title="Load a random stretch of 15 625 words of Wikipedia: fills the whole cube">random Wikipedia</button>
         <button id="bookBtn" title="Choose a book from the library">book…</button>
         <span id="bookNav" class="booknav" hidden>
           <button id="bookPrev" title="Previous part">◀</button>
@@ -152,8 +154,8 @@
       </div>
       <div class="legend" style="margin-top:.4rem">
         <span>Tile colour = node's dominant colour, opacity = emotional intensity.</span>
-        <span>Focus = how much the model's pooling attends to a character.</span>
-        <span>Guess = what the model predicts when that 5-character group is hidden.</span>
+        <span>Focus = how much the model's pooling attends to a word.</span>
+        <span>Guess = the word the model predicts when its 5-word leaf list is hidden.</span>
       </div>
       <div class="map" id="map" aria-label="Whole text coloured by leaf lists"></div>
     </section>
@@ -183,7 +185,7 @@
         </select>
         <select id="cubeColour" aria-label="Cube colours">
           <option value="emotion">colour: emotions</option>
-          <option value="chars">colour: characters (chess)</option>
+          <option value="chars">colour: cell kinds (chess)</option>
           <option value="picture">colour: picture pixels</option>
         </select>
         <select id="cubeLayout" aria-label="Cube layout">
@@ -194,7 +196,7 @@
         <input type="range" id="picAlpha" min="0.05" max="1" step="0.01" value="0.2" aria-label="Picture pixel opacity">
       </div>
       <div class="legend" style="margin-top:.4rem">
-        <span><b>Tree layout</b>: path digits a.b.c.d.e.f → x = 5a+d, y = 5b+e, z = 5c+f. The first three digits pick a 5×5×5 block — one 125-character branch, what the model reads at once.</span>
+        <span><b>Tree layout</b>: path digits a.b.c.d.e.f → x = 5a+d, y = 5b+e, z = 5c+f. Each cell is one word. The first three digits pick a 5×5×5 block — one 125-word branch, what the model reads at once.</span>
         <span><b>Picture layout</b>: a picture's path is y₁.x₁.y₂.x₂.y₃.x₃ → x = 5x₁+x₂, y = 5y₁+y₂, z = 5y₃+x₃. The front shows the picture at 25 × 25; each column into the cube holds one 5 × 5 pixel tile.</span>
         <span>Drag to rotate · scroll to zoom · click a cell to open its leaf. The current node stays bright.</span>
       </div>
@@ -229,10 +231,12 @@
     <section>
       <h2>Emotions</h2>
       <div class="bars" id="emoBars"></div>
+      <div class="muted" id="emoNote" style="font-size:12px;margin-top:.5rem"></div>
     </section>
-    <section>
-      <h2>Colour weights</h2>
-      <div class="bars" id="colBars"></div>
+    <section id="faceSection" hidden>
+      <h2>Face</h2>
+      <div class="muted" id="faceInfo" style="font-size:13px;margin-bottom:.5rem"></div>
+      <div class="bars" id="faceBars"></div>
     </section>
     <section>
       <h2>Model</h2>
@@ -242,317 +246,411 @@
 </main>
 
 <script>
+'use strict';
+// The Unit viewer. The server sends the model's readings of a Unit as arrays: per layer and
+// per tree level, each node's label probabilities and colour-output weights (thousandths, in
+// path order), plus the Unit's cells, each cell's focus and the fill-in guesses. Everything
+// shown here (a node's colour, intensity, detected emotions, text) is worked out from those.
+
 const $ = id => document.getElementById(id);
 const h = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (k === 'style') Object.assign(el.style, v);
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (v !== undefined && v !== null) el.setAttribute(k, v);
+    else if (v !== undefined && v !== null && v !== false) el.setAttribute(k, v === true ? '' : v);
   }
-  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) el.append(kid);
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
   return el;
 };
+const BRANCH = 5, WINDOW = 125, NEUTRAL = 8;
 
-const state = { result: null, text: '', guessed: new Set(), picture: null, path: [], layer: 0, ckpts: [], liveMtime: null, playing: null };
+const S = {
+  R: null,               // the analysis being shown (see prepare)
+  text: '', chars: false, // the text in the box, and whether its cells are characters
+  path: [], layer: 0,
+  picture: null,
+  seq: 0, controller: null,     // the newest analysis request; older answers are dropped
+  liveMtime: null,
+  guessing: new Set(),   // 125-cell windows whose guesses are being fetched
+  events: [], training: null,
+  ckpts: [], faceFile: null,      // the checkpoint list; the picture last loaded (read as a face)
+  playing: null,
+};
 
-// ---------- colour helpers ----------
+// ---------- colours ----------
 function rgba(hex) {
   const n = hex.replace('#', '');
   return [0, 2, 4, 6].map(i => i < n.length ? parseInt(n.slice(i, i + 2), 16) : 255);
 }
+const hex2 = v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0').toUpperCase();
+const hexOf = (rgb, alpha) => '#' + rgb.map(hex2).join('') + (alpha === undefined ? '' : hex2(alpha * 255));
 function inkFor(hex) {           // readable text colour over the colour composited on white
   const [r, g, b, a] = rgba(hex); const t = a / 255;
   const mix = [r, g, b].map(c => c * t + 255 * (1 - t));
-  const lum = 0.2126 * mix[0] + 0.7152 * mix[1] + 0.0722 * mix[2];
-  return lum < 140 ? '#fff' : '#111';
+  return 0.2126 * mix[0] + 0.7152 * mix[1] + 0.0722 * mix[2] < 140 ? '#fff' : '#111';
 }
 
-// ---------- tree access ----------
-const finalTree = () => state.result.layers[state.result.layers.length - 1];
-const layerTree = () => state.result.layers[state.layer];
-function nodeAt(tree, path) {
-  let n = tree;
-  for (const p of path) { if (!n.children) return null; n = n.children[p]; }
-  return n;
+// ---------- cells as shown ----------
+// Typed cells spelled one character each (chess Units, Private Use Area U+E000-E1FF) shown as
+// what they mean: ✓ ✗ booleans, ⓪-⑤ digits, ∅ an empty cell, ▁-█ a unorm.
+const readable = text => text.replace(/[-]/g, c => {
+  const code = c.codePointAt(0);
+  if (code === 0xE011) return '✓';
+  if (code === 0xE010) return '✗';
+  if (code === 0xE0FF) return '∅';
+  if (code <= 0xE005) return '⓪①②③④⑤'[code - 0xE000];
+  if (code >= 0xE100) return '▁▂▃▄▅▆▇█'[Math.min(7, (code - 0xE100) >> 5)];
+  return '�';
+});
+// A word as shown: whitespace made visible, so "  " and "\n\n" can be told apart.
+const shownWord = w => readable(w).replace(/ /g, '␣').replace(/\n/g, '⏎').replace(/\t/g, '⇥');
+const wordSize = w => w.length <= 2 ? 52 : w.length <= 5 ? 36 : w.length <= 9 ? 24 : 17;
+const noun = (n, chars = S.chars) => chars ? (n === 1 ? 'cell' : 'cells') : (n === 1 ? 'word' : 'words');
+
+// ---------- the analysis ----------
+function prepare(d) {
+  const D = d.depth, size = BRANCH ** D, n = d.cells.length;
+  const present = new Uint8Array(size);
+  d.cells.forEach((c, i) => { if (c !== null) present[i] = 1; });
+  const prefix = new Int32Array(size + 1);
+  for (let i = 0; i < size; i++) prefix[i + 1] = prefix[i] + present[i];
+  const words = [];
+  for (let L = 0; L < D; L++) {
+    const count = BRANCH ** L, per = size / count, a = new Int32Array(count);
+    for (let i = 0; i < count; i++) a[i] = prefix[(i + 1) * per] - prefix[i * per];
+    words.push(a);
+  }
+  const scale = list => Float32Array.from(list, v => v / 1000);
+  const R = {
+    ...d, size, n, words, prefix,
+    layers: d.layers.map(l => ({ emo: l.emo.map(scale), col: l.col.map(scale) })),
+    focus: scale(d.focus),
+    guesses: d.guesses || new Array(n),
+    eager: !!d.guesses,
+    paletteRgb: d.palette.map(([, hex]) => rgba(hex).slice(0, 3)),
+    cache: new Map(),
+  };
+  R.emotion = emotionMeta(d);
+  return R;
 }
-function layerName(k) {
-  const L = state.result.layers.length - 1;
-  if (k === 0) return 'embeddings';
-  if (k === L) return `layer ${k} (final)`;
-  return `layer ${k}`;
+
+// Each label's colour, and (commercial models) the colour output that stands for it.
+function emotionMeta(d) {
+  return Object.fromEntries(d.labels.map(label => {
+    const c = d.emotion_colours[label] || { name: label, hex: '#555555', output: null };
+    return [label, { ...c, index: c.output ? d.palette.findIndex(([name]) => name === c.name) : -1 }];
+  }));
+}
+
+const L_LAST = () => S.R.depth - 1;              // the level of the 5-cell leaf lists
+const indexOf = path => path.reduce((a, p) => a * BRANCH + p, 0);
+
+// One level's colours at one layer, for every node at once (cached): the dominant colour
+// with the strongest emotion as its alpha, as the model's analysis defines them.
+function levelInfo(k, L) {
+  const key = `${k}:${L}`, R = S.R;
+  if (R.cache.has(key)) return R.cache.get(key);
+  const emo = R.layers[k].emo[L], col = R.layers[k].col[L], words = R.words[L];
+  const count = words.length, C = R.palette.length;
+  const intensity = new Float32Array(count), top = new Uint8Array(count), colour = new Array(count);
+  for (let i = 0; i < count; i++) {
+    let m = 0;
+    if (words[i]) for (let e = 0; e < NEUTRAL; e++) m = Math.max(m, emo[i * 9 + e]);
+    let best = 0;
+    for (let c = 1; c < C; c++) if (col[i * C + c] > col[i * C + best]) best = c;
+    intensity[i] = m; top[i] = best;
+    colour[i] = hexOf(R.paletteRgb[best], m);
+  }
+  const info = { intensity, top, colour };
+  R.cache.set(key, info);
+  return info;
+}
+
+// Everything about one node: its place, words, and readings at layer k.
+function nodeAt(path, k = S.layer) {
+  const R = S.R, L = path.length;
+  if (L > L_LAST()) return null;
+  const i = indexOf(path), size = BRANCH ** (R.depth - L), start = i * size;
+  const C = R.palette.length;
+  const emo = R.layers[k].emo[L].subarray(i * 9, i * 9 + 9);
+  const col = R.layers[k].col[L].subarray(i * C, i * C + C);
+  const info = levelInfo(k, L);
+  const words = R.words[L][i];
+  const blend = [0, 1, 2].map(ch => col.reduce((a, w, c) => a + w * R.paletteRgb[c][ch], 0));
+  return {
+    path, level: L, index: i, start, size, words, emo, col,
+    leafList: L === L_LAST(),
+    intensity: info.intensity[i],
+    colour: info.colour[i],
+    colourName: R.palette[info.top[i]][0],
+    blend: hexOf(blend, info.intensity[i]),
+    detected: words ? R.labels.filter((_, e) => emo[e] >= R.thresholds[e]) : [],
+    text: () => R.cells.slice(start, start + size).filter(c => c !== null).join(''),
+  };
 }
 
 // ---------- rendering ----------
 function render() {
-  if (!state.result) return;
-  const fin = nodeAt(finalTree(), state.path);
-  const lay = nodeAt(layerTree(), state.path);
+  if (!S.R) return;
   renderCrumbs();
-  renderTiles(fin);
-  renderDetails(fin, lay);
+  renderTiles();
+  renderDetails();
   renderMap();
   renderCube();
-  $('layerName').textContent = layerName(state.layer);
-  history.replaceState(null, '', location.pathname + location.search + (state.path.length ? `#${state.path.join('.')}` : ''));
+  $('layerName').textContent = layerName(S.layer);
+  $('layer').value = S.layer;
+  history.replaceState(null, '', location.pathname + location.search + (S.path.length ? `#${S.path.join('.')}` : ''));
 }
 
-function pathFromHash() {
-  const m = location.hash.match(/^#([0-4](?:\.[0-4])*)$/);
-  return m ? m[1].split('.').map(Number) : [];
+function layerName(k) {
+  const last = S.R.layers.length - 1;
+  return k === 0 ? 'embeddings' : k === last ? `layer ${k} (final)` : `layer ${k}`;
 }
+
+function go(path) { S.path = path; render(); }
 
 function renderCrumbs() {
-  const mk = (label, depth) => h('button', { onclick: () => { state.path = state.path.slice(0, depth); render(); } }, label);
+  const mk = (label, depth) => h('button', { onclick: () => go(S.path.slice(0, depth)) }, label);
   const items = [mk('root', 0)];
-  state.path.forEach((p, i) => items.push(h('span', { class: 'sep' }, '›'), mk(String(p), i + 1)));
+  S.path.forEach((p, i) => items.push(h('span', { class: 'sep' }, '›'), mk(String(p), i + 1)));
   $('crumbs').replaceChildren(...items);
-  $('nodePath').replaceChildren(h('span', {}, state.path.length ? state.path.join('.') : 'root'),
-    h('span', { class: 'muted', style: { marginLeft: '.6rem' } }, `level ${state.result.depth - state.path.length} of ${state.result.depth}`));
+  $('nodePath').replaceChildren(h('span', {}, S.path.length ? S.path.join('.') : 'root'),
+    h('span', { class: 'muted', style: { marginLeft: '.6rem' } }, `level ${S.R.depth - S.path.length} of ${S.R.depth}`));
 }
 
-function tileFor(finKid, layKid, index, isChar) {
-  const empty = isChar ? finKid.pad : !finKid.chars;
-  const colour = layKid.colour;
-  const top = Object.entries(layKid.emotions || {}).filter(([e]) => e !== 'neutral').sort((a, b) => b[1] - a[1])[0];
-  const ink = inkFor(colour);
-  const body = h('div', { class: 'body', style: { color: ink } },
-    h('div', { class: 'idx' }, `${index}${isChar ? '' : ` · ${finKid.chars} chars`}`),
-    h('div', { class: 'txt' }, isChar ? (finKid.pad ? '·' : finKid.char === ' ' ? '␣' : finKid.char)
-                                   : !finKid.text ? '(padding)'
-                                   : finKid.text.length > 150 ? finKid.text.slice(0, 150) + '…' : finKid.text),
-  );
-  if (isChar) {
-    if ($('showFocus').checked && finKid.focus !== undefined) {
-      body.append(h('div', { class: 'meta' }, `focus ${finKid.focus.toFixed(2)}`),
-        h('div', { class: 'focusbar' }, h('i', { style: { width: `${Math.round(finKid.focus * 100)}%` } })));
-    }
-    if ($('showGuess').checked && finKid.guess !== undefined) {
-      const g = finKid.guess === ' ' ? '␣' : finKid.guess;
-      const hit = finKid.guess === finKid.char;
-      body.append(h('div', { class: 'guess' }, `guess ${g} ${(finKid.guess_p * 100).toFixed(0)}% ${hit ? '✓' : ''}`));
-    }
-  } else if (!empty && top) {
-    body.append(h('div', { class: 'meta' }, `${layKid.colour_name} · ${top[0]} ${top[1].toFixed(2)}`),
-                h('div', { class: 'meta', style: { opacity: .8 } }, colour));
-  }
-  const tile = h('button', {
-    class: `tile${isChar ? ' char' : ''}${empty ? ' empty' : ''}`,
-    title: isChar ? '' : `enter ${index}`,
-    onclick: () => { if (!isChar && !empty) { state.path = [...state.path, index]; render(); } },
-  }, h('div', { class: 'fill', style: { background: empty ? 'transparent' : colour } }), body);
-  return tile;
+function topEmotion(node) {
+  let best = -1;
+  for (let e = 0; e < NEUTRAL; e++) if (best < 0 || node.emo[e] > node.emo[best]) best = e;
+  return [S.R.labels[best], node.emo[best]];
 }
 
-function renderTiles(fin) {
-  const lay = nodeAt(layerTree(), state.path);
-  let tiles;
-  if (fin.children) {
-    tiles = fin.children.map((k, i) => tileFor(k, lay.children[i], i, false));
-  } else {
-    // A leaf list: its five characters, all sharing the leaf's colour at this layer.
-    tiles = fin.characters.map((c, i) => tileFor(c, { colour: lay.colour, emotions: lay.emotions }, i, true));
-    if (!state.result.guesses && $('showGuess').checked) ensureGuesses(state.path);
+function nodeTile(child, index) {
+  const empty = !child.words, ink = inkFor(child.colour), text = child.text();
+  const [label, p] = topEmotion(child);
+  return h('button', { class: `tile${empty ? ' empty' : ''}`, title: empty ? '' : `enter ${index}`,
+    onclick: () => { if (!empty) go([...S.path, index]); } },
+    h('div', { class: 'fill', style: { background: empty ? 'transparent' : child.colour } }),
+    h('div', { class: 'body', style: { color: ink } },
+      h('div', { class: 'idx' }, `${index} · ${child.words} ${noun(child.words)}`),
+      h('div', { class: 'txt' }, empty ? '(padding)' : readable(text.length > 150 ? text.slice(0, 150) + '…' : text)),
+      empty ? null : h('div', { class: 'meta' }, `${child.colourName} · ${label} ${p.toFixed(2)}`),
+      empty ? null : h('div', { class: 'meta', style: { opacity: .8 } }, child.colour)));
+}
+
+function cellTile(leaf, j) {
+  const R = S.R, pos = leaf.start + j, word = R.cells[pos], pad = word === null || word === undefined;
+  const body = h('div', { class: 'body', style: { color: inkFor(leaf.colour) } },
+    h('div', { class: 'idx' }, `${j}`),
+    h('div', { class: 'txt', style: { fontSize: `${wordSize(pad ? '·' : word)}px` } }, pad ? '·' : shownWord(word)));
+  if (!pad && $('showFocus').checked) {
+    const f = R.focus[pos];
+    body.append(h('div', { class: 'meta' }, `focus ${f.toFixed(2)}`),
+      h('div', { class: 'focusbar' }, h('i', { style: { width: `${Math.round(f * 100)}%` } })));
   }
+  const g = R.guesses[pos];
+  if (!pad && $('showGuess').checked && g) {
+    body.append(h('div', { class: 'guess' }, `guess ${shownWord(g[0])} ${(g[1] * 100).toFixed(0)}%${g[0] === word ? ' ✓' : ''}`));
+  }
+  return h('button', { class: `tile char${pad ? ' empty' : ''}` },
+    h('div', { class: 'fill', style: { background: pad ? 'transparent' : leaf.colour } }), body);
+}
+
+function renderTiles() {
+  const node = nodeAt(S.path);
+  const tiles = node.leafList
+    ? [0, 1, 2, 3, 4].map(j => cellTile(node, j))
+    : [0, 1, 2, 3, 4].map(c => nodeTile(nodeAt([...S.path, c]), c));
+  if (node.leafList && $('showGuess').checked) ensureGuesses(node.start);
   $('tiles').replaceChildren(...tiles);
 }
 
-// Long texts come without fill-in guesses; fetch them for one 125-character window when needed.
-async function ensureGuesses(leafPath) {
-  const result = state.result;
-  const start = Math.floor(leafPath.reduce((a, p) => a * 5 + p, 0) * 5 / 125) * 125;
-  if (state.guessed.has(start)) return;
-  state.guessed.add(start);
+// Bigger Units come without fill-in guesses; they are fetched for one 125-cell window at a time.
+async function ensureGuesses(cell) {
+  const R = S.R, start = Math.floor(cell / WINDOW) * WINDOW;
+  if (R.eager || R.guesses[cell] || S.guessing.has(start) || start >= R.n) return;
+  S.guessing.add(start);
   try {
     const res = await fetch('/api/guesses', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: state.text, checkpoint: result.checkpoint, start }) });
+      body: JSON.stringify({ text: S.text, chars: S.chars, checkpoint: R.checkpoint, start }) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
-    if (state.result !== result) return;   // a newer analysis replaced this one meanwhile
-    leaves(finalTree(), [], []).forEach(([leaf], k) => leaf.characters.forEach((c, j) => {
-      const g = data.guesses[k * 5 + j - start];
-      if (k * 5 + j >= start && g) { c.guess = g[0]; c.guess_p = g[1]; }
-    }));
+    if (S.R !== R) return;                   // a newer analysis replaced this one meanwhile
+    data.guesses.forEach((g, i) => { R.guesses[start + i] = g; });
     render();
   } catch (e) {
-    state.guessed.delete(start);
     $('err').textContent = `guesses: ${e.message}`;
+  } finally {
+    S.guessing.delete(start);
   }
 }
 
-function bars(rows, highlight) {
-  return rows.flatMap(([label, value, chip]) => [
-    h('span', {}, chip ? h('span', { class: 'chip', style: { background: chip } }) : null, label),
-    h('div', { class: 'bar' }, h('i', { class: highlight && highlight(label) ? 'det' : '', style: { width: `${(value * 100).toFixed(1)}%`, background: chip || undefined } })),
-    h('span', { class: 'num' }, value.toFixed(2)),
-  ]);
+// One row per emotion, in its own colour: the bar is the probability (solid when detected);
+// the thin line under it is the weight of the colour output that stands for that emotion,
+// which only a commercial model has (each of its outputs was trained as one emotion).
+function emotionBars(node, R = S.R) {
+  const det = new Set(node.detected);
+  return R.labels.flatMap((label, e) => {
+    const c = R.emotion[label], p = node.emo[e], on = det.has(label);
+    const w = c.index >= 0 ? node.col[c.index] : null;
+    return [
+      h('span', { class: `emo${on ? ' det' : ''}`, title: `${c.name} ${c.hex}` },
+        h('span', { class: 'chip', style: { background: c.hex } }), label),
+      h('div', { class: 'ebar', title: `${label} ${p.toFixed(2)}${w === null ? '' : ` · ${c.name} weight ${w.toFixed(2)}`}` },
+        h('i', { style: { width: `${(p * 100).toFixed(1)}%`, background: c.hex, opacity: on ? 1 : 0.45 } }),
+        w === null ? null : h('b', { style: { width: `${(w * 100).toFixed(1)}%`, background: c.hex } })),
+      h('span', { class: 'num' }, p.toFixed(2)),
+    ];
+  });
 }
 
-function renderDetails(fin, lay) {
-  $('swatch').style.background = lay.colour;
-  $('hex').textContent = lay.colour;
-  $('cname').textContent = lay.colour_name;
-  $('intensity').textContent = lay.intensity.toFixed(2);
-  $('blend').textContent = lay.blend;
-  $('blendChip').style.background = lay.blend;
-  $('detected').textContent = lay.detected.length ? lay.detected.join(', ') : 'none';
-  $('nodeText').textContent = fin.text || '(padding only)';
-  const det = new Set(lay.detected);
-  $('emoBars').replaceChildren(...bars(state.result.labels.map(l => [l, lay.emotions[l]]), l => det.has(l)));
-  const weights = Object.fromEntries(lay.palette.map(p => [p.name, p.weight]));
-  const cols = Object.entries(state.result.colours).map(([name, hex]) => [name, weights[name] || 0, hex])
-    .sort((a, b) => b[1] - a[1]);
-  $('colBars').replaceChildren(...bars(cols));
+function renderDetails() {
+  const node = nodeAt(S.path);
+  $('swatch').style.background = node.colour;
+  $('hex').textContent = node.colour;
+  $('cname').textContent = node.colourName;
+  $('intensity').textContent = node.intensity.toFixed(2);
+  $('blend').textContent = node.blend;
+  $('blendChip').style.background = node.blend;
+  $('detected').textContent = node.detected.length ? node.detected.join(', ') : 'none';
+  $('nodeText').textContent = readable(node.text() || '(padding only)');
+  $('emoBars').replaceChildren(...emotionBars(node));
+  $('emoNote').textContent = S.R.licence_mode === 'commercial'
+    ? 'Bar: probability, solid when detected. Thin line: the weight of the emotion\'s colour.'
+    : 'Bar: probability, solid when detected. This model\'s colour outputs are the NRC lexicon\'s colours, not emotions.';
 }
 
-function leaves(node, path, out) {
-  if (!node.children) out.push([node, path]);  // per-layer trees carry no "characters"
-  else node.children.forEach((k, i) => leaves(k, [...path, i], out));
-  return out;
-}
-
+// The whole text, one span per leaf list in its colour; the current node stays bright.
 function renderMap() {
-  const lays = leaves(layerTree(), [], []);
-  const fins = leaves(finalTree(), [], []);
+  const R = S.R, L = L_LAST(), info = levelInfo(S.layer, L), here = indexOf(S.path);
+  const shift = BRANCH ** (L - S.path.length);      // leaf lists under the current node
   const spans = [];
-  fins.forEach(([leaf, path], i) => {
-    if (!leaf.chars) return;
-    const inside = state.path.every((p, j) => path[j] === p);
-    const exact = inside && path.length === state.path.length;
-    const colour = lays[i][0].colour;
+  for (let i = 0; i < R.words[L].length; i++) {
+    if (!R.words[L][i]) continue;
+    const text = R.cells.slice(i * BRANCH, i * BRANCH + BRANCH).filter(c => c !== null).join('');
+    const inside = Math.floor(i / shift) === here;
+    const exact = inside && S.path.length === L;
+    const colour = info.colour[i];
+    const path = Array.from({ length: L }, (_, d) => Math.floor(i / BRANCH ** (L - 1 - d)) % BRANCH);
     spans.push(h('span', {
       class: exact ? 'cur' : inside ? '' : 'out',
       style: { background: colour, color: inkFor(colour) },
-      title: `${path.join('.')} · ${colour} ${lays[i][0].colour_name}`,
-      onclick: () => { state.path = path; render(); },
-    }, leaf.text));
-  });
+      title: `${path.join('.')} · ${colour} ${R.palette[info.top[i]][0]}`,
+      onclick: () => go(path),
+    }, readable(text)));
+  }
   $('map').replaceChildren(...spans);
 }
 
 function renderModelInfo() {
-  const r = state.result;
-  const thr = r.thresholds.map((t, i) => `${r.labels[i]} ${t}`).join(', ');
+  const R = S.R;
+  const thr = R.thresholds.map((t, i) => `${R.labels[i]} ${t}`).join(', ');
   $('modelInfo').replaceChildren(
-    h('div', {}, `checkpoint `, h('b', {}, r.checkpoint), r.stage ? ` · stage ${r.stage}` : '', r.step !== null && r.step !== undefined ? ` · step ${r.step}` : ''),
-    h('div', {}, `${r.layers.length - 1} transformer layers; reading 125-character windows (depth-3 branches).`),
-    h('div', { style: { fontWeight: 600, color: r.commercial_use ? 'var(--ok)' : 'var(--bad)' } },
-      r.commercial_use ? `commercial use allowed (${r.licence_mode} training data)`
-        : r.licence_mode ? 'research only: trained on non-commercial data'
+    h('div', {}, 'checkpoint ', h('b', {}, R.checkpoint), R.stage ? ` · stage ${R.stage}` : '', R.step !== null && R.step !== undefined ? ` · step ${R.step}` : ''),
+    h('div', {}, `${R.layers.length - 1} transformer layers; reading 125-${R.chars ? 'cell' : 'word'} windows (depth-3 branches).`),
+    h('div', { style: { fontWeight: 600, color: R.commercial_use ? 'var(--ok)' : 'var(--bad)' } },
+      R.commercial_use ? `commercial use allowed (${R.licence_mode} training data)`
+        : R.licence_mode ? 'research only: trained on non-commercial data'
         : 'licence of training data not recorded: treat as research only'),
-    r.stage === 'pretrain' ? h('div', { class: 'err' }, 'Emotion and colour heads are not trained yet at this stage — colours are noise. Guesses are meaningful.') : null,
-    h('div', { style: { marginTop: '.3rem' } }, `detection thresholds: ${thr}`),
-  );
+    R.stage === 'pretrain' ? h('div', { class: 'err' }, 'Emotion and colour heads are not trained yet at this stage: colours are noise. Guesses are meaningful.') : null,
+    h('div', { style: { marginTop: '.3rem' } }, `detection thresholds: ${thr}`));
 }
 
 // ---------- 3D cube: a depth-6 Unit as 25 x 25 x 25 cells ----------
 // Cell i has six base-5 path digits a.b.c.d.e.f; it sits at x = 5a+d, y = 5b+e, z = 5c+f.
-// So the first three digits choose a 5x5x5 block (one 125-character branch) and the
-// last three a cell inside it. A shallower Unit fills the first cells: depth 3 is one block.
-const CUBE_DEPTH = 6, CELLS = 5 ** CUBE_DEPTH;
+// So the first three digits choose a 5x5x5 block (one 125-cell branch, what the model reads at
+// once) and the last three a cell inside it. A shallower Unit fills the first cells.
+const CUBE_DEPTH = 6, CELLS = BRANCH ** CUBE_DEPTH;
 const cube = {
-  yaw: -0.65, pitch: 0.5, zoom: 1, spin: null, drag: null, hover: -1,
+  yaw: -0.65, pitch: 0.5, zoom: 1, spin: null, drag: null, hover: -1, queued: false,
   xyz: new Uint8Array(CELLS * 3), digits: [],
-  fill: new Array(CELLS).fill(null), chars: new Array(CELLS).fill(''), real: new Uint8Array(CELLS),
+  fill: new Array(CELLS).fill(null), label: new Array(CELLS).fill(''), real: new Uint8Array(CELLS),
   px: new Float32Array(CELLS), py: new Float32Array(CELLS), pz: new Float32Array(CELLS),
-  size: new Float32Array(CELLS), order: Array.from({ length: CELLS }, (_, i) => i), queued: false,
+  size: new Float32Array(CELLS), order: Array.from({ length: CELLS }, (_, i) => i),
 };
 for (let i = 0; i < CELLS; i++) {
   const d = []; let n = i;
-  for (let k = 0; k < CUBE_DEPTH; k++) { d.unshift(n % 5); n = Math.floor(n / 5); }
+  for (let k = 0; k < CUBE_DEPTH; k++) { d.unshift(n % BRANCH); n = Math.floor(n / BRANCH); }
   cube.digits.push(d);
 }
-
-// Where each cell sits. Both layouts place every one of the 15 625 cells exactly once;
-// they only give the six path digits different jobs.
+// Where each cell sits. Both layouts place every one of the 15 625 cells exactly once.
 const LAYOUTS = {
-  // a.b.c pick the 5x5x5 block (one 125-character branch), d.e.f the cell inside it
   tree: d => [5 * d[0] + d[3], 5 * d[1] + d[4], 5 * d[2] + d[5]],
-  // picture path y1.x1.y2.x2.y3.x3: the front face is the picture at 25 x 25,
-  // and depth holds the 5 x 5 pixels of each tile
+  // a picture's path is y1.x1.y2.x2.y3.x3: the front shows it at 25 x 25, depth holds each tile
   picture: d => [5 * d[1] + d[3], 5 * d[0] + d[2], 5 * d[4] + d[5]],
 };
 function setLayout(name) {
-  cube.digits.forEach((d, i) => { const [x, y, z] = LAYOUTS[name](d); cube.xyz.set([x, y, z], i * 3); });
+  cube.digits.forEach((d, i) => cube.xyz.set(LAYOUTS[name](d), i * 3));
   $('cubeLayout').value = name;
 }
-setLayout('tree');
-
 const showingPicture = () => $('cubeColour').value === 'picture';
 
-// Characters by kind, chess-aware: in a 125-cell position block (cells 0-63 the squares a1..h8)
+// Cells by kind, chess-aware: in a 125-cell position block (cells 0-63 the squares a1..h8)
 // white pieces are ivory, black pieces near-black, empty squares light or dark like a board;
-// typed cells (Private Use Area) show their kind: booleans green/red, digits blue, empty dim.
-function charColour(c, i) {
-  const code = c.codePointAt(0), cell = i % 125;
+// typed cells show their kind: booleans green/red, digits blue, empty dim; PGN text by role.
+function kindColour(word, i) {
+  const c = word.length === 1 ? word : word[0], code = c.codePointAt(0), cell = i % WINDOW;
   if (code >= 0xE000 && code <= 0xE1FF) {
-    if (code === 0xE011) return [70, 180, 90, 0.9];             // true
-    if (code === 0xE010) return [200, 70, 60, 0.9];             // false
-    if (code === 0xE0FF) return [0, 0, 0, 0.04];                // an empty cell
-    if (code <= 0xE005) return [60, 100, 200, 0.35 + 0.13 * (code - 0xE000)];   // digit 0-5
-    return [150, 90, 200, 0.5 + 0.5 * (code - 0xE100) / 255];   // unorm
+    if (code === 0xE011) return [70, 180, 90, 0.9];
+    if (code === 0xE010) return [200, 70, 60, 0.9];
+    if (code === 0xE0FF) return [0, 0, 0, 0.04];
+    if (code <= 0xE005) return [60, 100, 200, 0.35 + 0.13 * (code - 0xE000)];
+    return [150, 90, 200, 0.5 + 0.5 * (code - 0xE100) / 255];
   }
-  if ('KQRBNP'.includes(c)) return [250, 244, 225, 1];
-  if ('kqrbnp'.includes(c)) return [35, 30, 35, 1];
-  if (c === '.') return cell < 64 && (Math.floor(cell / 8) + cell % 8) % 2 ? [238, 216, 178, 0.55] : [176, 132, 96, 0.55];
-  if (/[a-h]/.test(c)) return [80, 130, 220, 0.75];              // files (moves in PGN text)
-  if (/[0-9]/.test(c)) return [60, 180, 200, 0.75];
-  if (c === 'x') return [220, 70, 60, 0.9];                       // captures
-  if (c === '+' || c === '#') return [210, 60, 200, 0.95];        // checks, mates
-  if (c === 'O' || c === '-') return [230, 170, 40, 0.8];         // castling
-  if (/\s/.test(c)) return [0, 0, 0, 0];
-  return [140, 140, 150, 0.35];                                    // other text: names, tags
+  if (/^\s+$/.test(word)) return [0, 0, 0, 0];
+  if (word.length === 1) {
+    if ('KQRBNP'.includes(c)) return [250, 244, 225, 1];
+    if ('kqrbnp'.includes(c)) return [35, 30, 35, 1];
+    if (c === '.') return cell < 64 && (Math.floor(cell / 8) + cell % 8) % 2 ? [238, 216, 178, 0.55] : [176, 132, 96, 0.55];
+    if (c === 'x') return [220, 70, 60, 0.9];                          // captures
+    if (c === '+' || c === '#') return [210, 60, 200, 0.95];           // checks, mates
+    if (c === 'O' || c === '-') return [230, 170, 40, 0.8];            // castling
+  }
+  if (/^\d+$/.test(word)) return [60, 180, 200, 0.75];                // move numbers, results
+  if (/^[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8]/.test(word)) return [80, 130, 220, 0.75];   // moves
+  return [140, 140, 150, 0.35];                                         // other text: names, tags
 }
 
 function cubeData() {
-  cube.real.fill(0); cube.fill.fill(null); cube.chars.fill('');
+  cube.real.fill(0); cube.fill.fill(null); cube.label.fill('');
   if (showingPicture()) {
-    const p = state.picture;
-    if (!p) { $('cubeInfo').textContent = 'No picture yet — choose “picture…” or drop one on the cube.'; return; }
+    const p = S.picture;
+    if (!p) { $('cubeInfo').textContent = 'No picture yet: choose “picture…” or drop one on the cube.'; return; }
     // Translucent cells: seen front on, each column's 25 pixels blend into roughly their
     // tile's average colour, so the front shows the picture at 25 x 25; rotated, the volume.
     const alpha = +$('picAlpha').value;
     p.colours.forEach((hex, i) => {
       const [r, g, b] = rgba(hex);
-      cube.fill[i] = `rgba(${r},${g},${b},${alpha})`; cube.real[i] = 1; cube.chars[i] = p.text[i];
+      cube.fill[i] = `rgba(${r},${g},${b},${alpha})`; cube.real[i] = 1; cube.label[i] = p.text[i];
     });
-    $('cubeInfo').textContent = `${p.name} · 125 × 125 pixels = 15,625 characters · ${p.mode}`;
+    $('cubeInfo').textContent = `${p.name} · 125 × 125 pixels = 15,625 cells · ${p.mode}`;
     return;
   }
+  const R = S.R;
+  if (!R) return;
+  let used = 0;
   if ($('cubeColour').value === 'chars') {
-    if (!state.result) return;
-    const fins = leaves(finalTree(), [], []);
-    let used = 0;
-    fins.forEach(([leaf], k) => leaf.characters.forEach((c, j) => {
-      const i = k * 5 + j;
-      if (i >= CELLS || c.pad) return;
-      const [r, g, b, a] = charColour(c.char, i);
+    R.cells.forEach((word, i) => {
+      if (word === null || i >= CELLS) return;
+      const [r, g, b, a] = kindColour(word, i);
       if (a <= 0) return;
-      cube.fill[i] = `rgba(${r},${g},${b},${a})`; cube.chars[i] = c.char; cube.real[i] = 1; used++;
-    }));
+      cube.fill[i] = `rgba(${r},${g},${b},${a})`; cube.label[i] = word; cube.real[i] = 1; used++;
+    });
     const part = library.current && library.current.part_title ? ` · ${library.current.part_title}` : '';
     $('cubeInfo').textContent = `${used.toLocaleString()} cells · each 5×5×5 block is 125 cells${part}`;
     return;
   }
-  // Emotion colours per cell from the current layer, characters from the final tree.
-  if (!state.result) return;
-  const D = state.result.depth;
-  const fins = leaves(finalTree(), [], []), lays = leaves(layerTree(), [], []);
-  const sel = state.path.length ? (() => {
-    const size = 5 ** (D - state.path.length);
-    return [state.path.reduce((a, p) => a * 5 + p, 0) * size, size];
-  })() : null;
-  let used = 0;
-  fins.forEach(([leaf], k) => leaf.characters.forEach((c, j) => {
-    const i = k * 5 + j;
-    if (i >= CELLS || c.pad) return;
-    const [r, g, b, a] = rgba(lays[k][0].colour);
-    const inside = !sel || (i >= sel[0] && i < sel[0] + sel[1]);
+  // Emotion colours: each cell takes its leaf list's colour at the current layer.
+  const info = levelInfo(S.layer, L_LAST());
+  const size = BRANCH ** (R.depth - S.path.length), from = indexOf(S.path) * size;
+  R.cells.forEach((word, i) => {
+    if (word === null || i >= CELLS) return;
+    const [r, g, b, a] = rgba(info.colour[Math.floor(i / BRANCH)]);
+    const inside = !S.path.length || (i >= from && i < from + size);
     const alpha = Math.max(0.16, a / 255) * (inside ? 1 : 0.12);
-    cube.fill[i] = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
-    cube.chars[i] = c.char; cube.real[i] = 1; used++;
-  }));
-  $('cubeInfo').textContent = `${used.toLocaleString()} of ${CELLS.toLocaleString()} cells hold text · Unit depth ${D}`;
+    cube.fill[i] = `rgba(${r},${g},${b},${alpha.toFixed(3)})`; cube.label[i] = word; cube.real[i] = 1; used++;
+  });
+  $('cubeInfo').textContent = `${used.toLocaleString()} of ${CELLS.toLocaleString()} cells hold ${R.chars ? 'characters' : 'words'} · Unit depth ${R.depth}`;
 }
 
 function cubeProject() {
@@ -560,8 +658,7 @@ function cubeProject() {
   const gap = +$('explode').value * 4;          // extra space between blocks, in cells
   const span = 25 + 4 * gap, half = (span - 1) / 2;
   const cy = Math.cos(cube.yaw), sy = Math.sin(cube.yaw), cp = Math.cos(cube.pitch), sp = Math.sin(cube.pitch);
-  // A distant camera: mild perspective, so columns stay aligned when seen front on.
-  const scale = Math.min(W, H) / (span * 1.6) * cube.zoom, dist = span * 6;
+  const scale = Math.min(W, H) / (span * 1.6) * cube.zoom, dist = span * 6;   // a distant camera
   for (let i = 0; i < CELLS; i++) {
     const X = cube.xyz[i * 3], Y = cube.xyz[i * 3 + 1], Z = cube.xyz[i * 3 + 2];
     const x = X + Math.floor(X / 5) * gap - half, y = Y + Math.floor(Y / 5) * gap - half, z = Z + Math.floor(Z / 5) * gap - half;
@@ -574,19 +671,16 @@ function cubeProject() {
     cube.size[i] = scale * persp * 0.86;
   }
   cube.order.sort((a, b) => cube.pz[b] - cube.pz[a]);   // far to near
-  return { W, H, half, gap, scale, dist, cy, sy, cp, sp };
+  return { W, H, half, scale, dist, cy, sy, cp, sp };
 }
 
 function cubeDraw() {
   cube.queued = false;
-  const cv = $('cube'), ctx = cv.getContext('2d');
-  const dpr = window.devicePixelRatio || 1;
+  const cv = $('cube'), ctx = cv.getContext('2d'), dpr = window.devicePixelRatio || 1;
   const w = Math.round(cv.clientWidth * dpr), hgt = Math.round(cv.clientHeight * dpr);
   if (cv.width !== w || cv.height !== hgt) { cv.width = w; cv.height = hgt; }
   const p = cubeProject();
   ctx.clearRect(0, 0, p.W, p.H);
-
-  // Outline of the whole cube.
   const ext = p.half + 0.5, corner = (sx, sy2, sz) => {
     const x = sx * ext, y = sy2 * ext, z = sz * ext;
     const x1 = x * p.cy + z * p.sy, z1 = -x * p.sy + z * p.cy, y1 = y * p.cp - z1 * p.sp, z2 = y * p.sp + z1 * p.cp;
@@ -602,9 +696,7 @@ function cubeDraw() {
     ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
   }
   ctx.stroke();
-
   const empty = $('showEmpty').checked;
-  ctx.fillStyle = '#00000014';
   for (const i of cube.order) {
     const s = cube.size[i];
     if (!cube.real[i]) {
@@ -620,7 +712,6 @@ function cubeDraw() {
     ctx.strokeRect(cube.px[i] - s / 2, cube.py[i] - s / 2, s, s);
   }
 }
-
 function cubeRedraw() { if (!cube.queued) { cube.queued = true; requestAnimationFrame(cubeDraw); } }
 function renderCube() { cubeData(); cubeRedraw(); }
 
@@ -630,32 +721,30 @@ function cubePick(ev) {
   for (let k = CELLS - 1; k >= 0; k--) {          // nearest first
     const i = cube.order[k];
     if (!cube.real[i]) continue;
-    const h2 = cube.size[i] / 2;
-    if (Math.abs(mx - cube.px[i]) <= h2 && Math.abs(my - cube.py[i]) <= h2) return i;
+    const half = cube.size[i] / 2;
+    if (Math.abs(mx - cube.px[i]) <= half && Math.abs(my - cube.py[i]) <= half) return i;
   }
   return -1;
 }
 
 function cubeTip(ev, i) {
-  const tip = $('cubeTip');
-  const picture = showingPicture() && state.picture;
-  if (i < 0 || !(picture || state.result)) { tip.hidden = true; return; }
-  const d = cube.digits[i];
-  const c = cube.chars[i], X = cube.xyz[i * 3], Y = cube.xyz[i * 3 + 1], Z = cube.xyz[i * 3 + 2];
+  const tip = $('cubeTip'), picture = showingPicture() && S.picture;
+  if (i < 0 || !(picture || S.R)) { tip.hidden = true; return; }
+  const d = cube.digits[i], c = cube.label[i];
+  const [X, Y, Z] = [cube.xyz[i * 3], cube.xyz[i * 3 + 1], cube.xyz[i * 3 + 2]];
   if (picture) {
     const row = 25 * d[0] + 5 * d[2] + d[4], col = 25 * d[1] + 5 * d[3] + d[5];
-    tip.textContent = `${c}   cell ${i}\npath ${d.join('.')}\npixel row ${row}, column ${col}\nxyz  ${X}, ${Y}, ${Z}\n${state.picture.colours[i]}`;
+    tip.textContent = `${c}   cell ${i}\npath ${d.join('.')}\npixel row ${row}, column ${col}\nxyz  ${X}, ${Y}, ${Z}\n${S.picture.colours[i]}`;
   } else {
-    const D = state.result.depth, path = d.slice(CUBE_DEPTH - D);
-    const leaf = nodeAt(layerTree(), path.slice(0, -1));
-    tip.textContent = `${c === ' ' ? '␣' : c === '\n' ? '⏎' : c}   cell ${i}\npath ${path.join('.')}\nxyz  ${X}, ${Y}, ${Z}\n${leaf.colour} ${leaf.colour_name}`;
+    const path = d.slice(CUBE_DEPTH - S.R.depth), leaf = nodeAt(path.slice(0, -1));
+    tip.textContent = `${shownWord(c)}   cell ${i}\npath ${path.join('.')}\nxyz  ${X}, ${Y}, ${Z}\n${leaf.colour} ${leaf.colourName}`;
   }
   const r = $('cube').getBoundingClientRect();
   tip.style.left = `${ev.clientX - r.left}px`; tip.style.top = `${ev.clientY - r.top}px`;
   tip.hidden = false;
 }
 
-(() => {
+function setupCube() {
   const cv = $('cube');
   cv.addEventListener('pointerdown', ev => {
     cube.drag = { x: ev.clientX, y: ev.clientY, moved: false };
@@ -676,14 +765,11 @@ function cubeTip(ev, i) {
   cv.addEventListener('pointerup', ev => {
     const click = cube.drag && !cube.drag.moved;
     cube.drag = null; cv.classList.remove('dragging');
-    if (!click || !state.result) return;
+    if (!click || !S.R) return;
     // A picture's cells lead into the tree only once the picture's text has been analysed.
-    if (showingPicture() && (!state.picture || state.text !== state.picture.text)) return;
+    if (showingPicture() && (!S.picture || S.text !== S.picture.text)) return;
     const i = cubePick(ev);
-    if (i < 0) return;
-    const D = state.result.depth;
-    state.path = cube.digits[i].slice(CUBE_DEPTH - D, CUBE_DEPTH - 1);   // the cell's leaf list
-    render();
+    if (i >= 0) go(cube.digits[i].slice(CUBE_DEPTH - S.R.depth, CUBE_DEPTH - 1));   // its leaf list
   });
   cv.addEventListener('pointerleave', () => { cube.hover = -1; $('cubeTip').hidden = true; cubeRedraw(); });
   cv.addEventListener('wheel', ev => {
@@ -713,21 +799,61 @@ function cubeTip(ev, i) {
     const step = () => { cube.yaw += 0.006; cubeDraw(); cube.spin = requestAnimationFrame(step); };
     cube.spin = requestAnimationFrame(step);
   };
-  window.addEventListener('resize', cubeRedraw);
+  setLayout('tree');
   cubeRedraw();
-})();
+}
 
-// A picture becomes a 125 x 125 (depth-6) Unit on the server; the cube shows its pixels
-// in the picture layout, front on. Its text also goes into the text box, so "Analyse"
-// lets the model read it like any other Unit.
+// ---------- texts: the box, pictures, books ----------
+// The text box holds what gets analysed; `chars` says whether its cells are characters
+// (a picture, a chess Unit) rather than words. Editing the text makes it words again.
+function setText(text, chars) {
+  $('text').value = text;
+  S.chars = chars;
+}
+
+// A picture becomes a 125 x 125 (depth-6) Unit on the server: the cube shows its pixels in the
+// picture layout, front on; its text (a character per pixel) goes into the box for Analyse.
+// A model that also learned faces (the research model) reads the picture as a face: its
+// emotions in the same colours, solid where detected.
+async function readFace() {
+  const file = S.faceFile;
+  if (!file) return;
+  const usable = S.ckpts.filter(c => !c.error && c.pictures);
+  const chosen = usable.find(c => c.name === $('ckpt').value) || usable[usable.length - 1];
+  $('faceSection').hidden = false;
+  if (!chosen) {
+    $('faceInfo').textContent = 'No checkpoint reads faces yet: they come from the research model (training with --pictures).';
+    $('faceBars').replaceChildren();
+    return;
+  }
+  $('faceInfo').textContent = `${chosen.name} is reading the face…`;
+  try {
+    const res = await fetch(`/api/face?checkpoint=${encodeURIComponent(chosen.name)}`, { method: 'POST', body: file });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || res.statusText);
+    if (S.faceFile !== file) return;
+    const emo = Float32Array.from(d.emo[d.emo.length - 1], v => v / 1000);
+    const col = Float32Array.from(d.col[d.col.length - 1], v => v / 1000);
+    const meta = { labels: d.labels, emotion: emotionMeta(d) };
+    const detected = d.labels.filter((_, e) => emo[e] >= d.thresholds[e]);
+    $('faceInfo').textContent = `${file.name} · read by ${chosen.name}: ${detected.length ? detected.join(', ') : 'no emotion detected'}`;
+    $('faceBars').replaceChildren(...emotionBars({ emo, col, detected }, meta));
+  } catch (e) {
+    $('faceInfo').textContent = `face: ${e.message}`;
+  }
+}
+
 async function loadPicture(file) {
   $('cubeInfo').textContent = `turning ${file.name} into a Unit…`; $('err').textContent = '';
+  S.faceFile = file;
+  readFace();
   try {
     const res = await fetch(`/api/image?mode=${$('picMode').value}`, { method: 'POST', body: file });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
-    state.picture = { ...data, name: file.name };
-    $('text').value = data.text;
+    S.picture = { ...data, name: file.name };
+    setText(data.text, true);
+    leaveBook();
     $('cubeColour').value = 'picture';
     setLayout('picture');
     cube.yaw = 0; cube.pitch = 0; $('explode').value = 0;
@@ -737,18 +863,21 @@ async function loadPicture(file) {
   }
 }
 
-// ---------- books from the library ----------
-const library = { books: null, current: null };   // current: {id, title, part, parts}
+const library = { books: null, current: null };
 
 async function openBooks() {
-  if (!library.books) {
-    library.books = await (await fetch('/api/books')).json();
-    const langs = [...new Set(library.books.map(b => b.language))].sort();
-    $('bookLang').append(...langs.map(l => h('option', { value: l }, `${l} (${library.books.filter(b => b.language === l).length})`)));
-  }
-  renderBooks();
-  $('bookDialog').showModal();
-  $('bookSearch').focus();
+  try {
+    if (!library.books) {
+      const res = await fetch('/api/books');
+      library.books = await res.json();
+      if (!res.ok) throw new Error(library.books.error || res.statusText);
+      const langs = [...new Set(library.books.map(b => b.language))].sort();
+      $('bookLang').append(...langs.map(l => h('option', { value: l }, `${l} (${library.books.filter(b => b.language === l).length})`)));
+    }
+    renderBooks();
+    $('bookDialog').showModal();
+    $('bookSearch').focus();
+  } catch (e) { library.books = null; $('err').textContent = `books: ${e.message}`; }
 }
 
 function renderBooks() {
@@ -760,93 +889,97 @@ function renderBooks() {
     const li = h('li', { tabindex: 0 },
       h('span', { class: 'lang' }, b.language),
       h('span', {}, h('b', {}, b.title), b.authors ? h('span', { class: 'muted' }, ` — ${b.authors}`) : null),
-      h('span', { class: 'meta' }, `${[b.era, b.copyright].filter(Boolean).join(' · ')} · ${(b.length / 1000).toFixed(0)}k chars · ${b.parts} part${b.parts > 1 ? 's' : ''}`));
+      h('span', { class: 'meta' }, `${[b.era, b.copyright].filter(Boolean).join(' · ')} · ${(b.length / 1000).toFixed(0)}k ${noun(2, b.chars)} · ${b.parts} part${b.parts > 1 ? 's' : ''}`));
     li.onclick = () => { $('bookDialog').close(); loadBook(b.id, 0); };
     li.onkeydown = e => { if (e.key === 'Enter') li.onclick(); };
     return li;
   }));
 }
 
-async function loadBook(id, part) {
+async function loadBook(id, part, path = []) {
   $('err').textContent = '';
+  $('unitInfo').textContent = 'opening the book…';
   try {
     const res = await fetch(`/api/book?id=${encodeURIComponent(id)}&part=${part}`);
     const b = await res.json();
     if (!res.ok) throw new Error(b.error || res.statusText);
     library.current = b;
-    $('text').value = b.text;
+    setText(b.text, b.chars);
     $('bookPart').textContent = `${b.title.slice(0, 40)} · part ${b.part + 1} of ${b.parts}`
       + (b.part_title ? ` · ${b.part_title.slice(0, 48)}` : '');
-    if (b.chess) $('cubeColour').value = 'chars';             // chess Units: pieces, squares, cells
+    $('cubeColour').value = b.chess ? 'chars' : 'emotion';
     $('bookNav').hidden = false;
     $('bookPrev').disabled = b.part === 0;
     $('bookNext').disabled = b.part >= b.parts - 1;
-    await analyse(false);
-  } catch (e) { $('err').textContent = e.message; }
+    await analyse({ path });
+  } catch (e) { $('err').textContent = e.message; $('unitInfo').textContent = ''; }
 }
 
-$('bookBtn').onclick = openBooks;
-$('bookClose').onclick = () => $('bookDialog').close();
-$('bookSearch').oninput = renderBooks;
-$('bookLang').onchange = renderBooks;
-$('bookRights').onchange = renderBooks;
-$('bookPrev').onclick = () => library.current && loadBook(library.current.id, library.current.part - 1);
-$('bookNext').onclick = () => library.current && loadBook(library.current.id, library.current.part + 1);
-$('text').addEventListener('input', () => { $('bookNav').hidden = true; library.current = null; });
+function leaveBook() { $('bookNav').hidden = true; library.current = null; }
 
-// ---------- data ----------
-async function analyse(keepPath = false) {
-  const text = $('text').value;
-  const checkpoint = $('ckpt').value;
-  if (!checkpoint) { $('err').textContent = 'No checkpoint saved yet — training writes the first one within a few minutes.'; return; }
+// ---------- analysis and checkpoints ----------
+async function analyse({ keepPath = false, path = null } = {}) {
+  const text = $('text').value, checkpoint = $('ckpt').value, chars = S.chars;
+  if (!checkpoint) {
+    $('err').textContent = 'No usable checkpoint yet: training writes the first one within a few minutes.';
+    return;
+  }
+  if (S.controller) S.controller.abort();         // only the newest request counts
+  const controller = S.controller = new AbortController(), seq = ++S.seq;
   $('go').disabled = true; $('err').textContent = '';
   $('unitInfo').textContent = `analysing ${text.length.toLocaleString()} characters…`;
   try {
-    const res = await fetch('/api/analyse', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, checkpoint }) });
+    const res = await fetch('/api/analyse', { method: 'POST', signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, checkpoint, chars }) });
     const data = await res.json();
+    if (seq !== S.seq) return;
     if (!res.ok) throw new Error(data.error || res.statusText);
-    const prevLayers = state.result ? state.result.layers.length : 0;
-    state.result = data;
-    state.text = text;
-    state.guessed = new Set();
-    if (showingPicture() && (!state.picture || text !== state.picture.text)) {
-      $('cubeColour').value = 'emotion';   // new text: back to the model's colours
+    const before = S.R;
+    S.R = prepare(data);
+    S.text = text;
+    if (showingPicture() && (!S.picture || text !== S.picture.text)) {
+      $('cubeColour').value = 'emotion';    // a new text: back to the model's colours
       setLayout('tree');
     }
-    if (!keepPath || !nodeAt(finalTree(), state.path)) state.path = [];
-    const L = data.layers.length - 1;
-    $('layer').max = L;
-    if (!keepPath || prevLayers !== data.layers.length) state.layer = L;
-    $('layer').value = state.layer;
-    $('unitInfo').textContent = `${text.length} chars · depth ${data.depth} · ${5 ** data.depth} cells`;
+    const wanted = path || (keepPath ? S.path : []);
+    S.path = wanted.length <= L_LAST() ? wanted : [];
+    const last = S.R.layers.length - 1;
+    $('layer').max = last;
+    if (!keepPath || !before || before.layers.length !== S.R.layers.length) S.layer = last;
+    $('unitInfo').textContent = `${S.R.n.toLocaleString()} ${chars ? 'characters' : 'words'} · depth ${S.R.depth} · ${S.R.size.toLocaleString()} cells`;
     renderModelInfo();
     render();
   } catch (e) {
+    if (e.name === 'AbortError') return;
     $('err').textContent = e.message;
+    if (seq === S.seq) $('unitInfo').textContent = '';
   } finally {
-    $('go').disabled = false;
+    if (seq === S.seq) { $('go').disabled = false; S.controller = null; }
   }
 }
 
-async function loadCheckpoints() {
-  try {
-    const list = await (await fetch('/api/checkpoints')).json();
-    const sel = $('ckpt'); const prev = sel.value;
-    state.ckpts = list;
-    sel.replaceChildren(...list.map(c => h('option', { value: c.name },
-      `${c.name}${c.stage ? ` · ${c.stage}` : ''}${c.step !== null && c.step !== undefined ? ` step ${c.step}` : ''}`)));
-    const names = list.map(c => c.name);
-    sel.value = names.includes(prev) ? prev : (names.includes('final') ? 'final' : names[0] || '');
-    const live = list.find(c => c.name === 'live');
-    if ($('follow').checked && live && live.mtime !== state.liveMtime) {
-      state.liveMtime = live.mtime;
-      sel.value = 'live';
-      analyse(true);
-    }
-  } catch (e) { /* server restarting */ }
+// The checkpoint list. A checkpoint that cannot be read (an old character model) is listed but
+// cannot be chosen. While "follow live training" is on, `live` is shown and re-read whenever
+// training saves a new snapshot; choosing another checkpoint turns following off.
+async function loadCheckpoints({ first = false } = {}) {
+  let list;
+  try { list = await (await fetch('/api/checkpoints')).json(); } catch { return; }   // server restarting
+  S.ckpts = list;
+  const sel = $('ckpt'), prev = sel.value;
+  sel.replaceChildren(...list.map(c => h('option', { value: c.name, disabled: !!c.error, title: c.error || '' },
+    c.error ? `${c.name} · ${c.old ? 'old character model' : 'unreadable'}`
+      : `${c.name}${c.stage ? ` · ${c.stage}` : ''}${c.step !== null && c.step !== undefined ? ` step ${c.step}` : ''}`)));
+  const usable = list.filter(c => !c.error).map(c => c.name);
+  const follow = $('follow').checked && usable.includes('live');
+  sel.value = follow ? 'live' : usable.includes(prev) ? prev : usable.includes('final') ? 'final' : usable[0] || '';
+  const live = list.find(c => c.name === 'live');
+  if (!live) return;
+  const changed = S.liveMtime !== null && live.mtime !== S.liveMtime;
+  S.liveMtime = live.mtime;
+  if (!first && follow && changed && S.R) analyse({ keepPath: true });
 }
 
-// ---------- training panel ----------
+// ---------- training ----------
 function chart(svg, series, { yMin, yMax } = {}) {
   const W = svg.clientWidth || 400, H = 150, pad = { l: 34, r: 8, t: 8, b: 18 };
   const pts = series.flatMap(s => s.points);
@@ -876,121 +1009,140 @@ function chart(svg, series, { yMin, yMax } = {}) {
 const STAGES = [['pretrain', 'language', '#868e96'], ['sft', 'emotions', '#3b5bdb'], ['rl', 'reinforce', '#e8590c']];
 
 async function loadStatus() {
-  let st;
-  try { st = await (await fetch('/api/status')).json(); } catch { return; }
-  const ev = st.events;
+  try {
+    const st = await (await fetch(`/api/status?since=${S.events.length}`)).json();
+    if (st.reset) S.events = [];
+    S.events.push(...st.events);
+    S.training = st;
+  } catch { return; }
+  renderTraining();
+}
+
+function renderTraining() {
+  const st = S.training, ev = S.events;
+  if (!st) return;
   $('trainDot').className = 'dot' + (st.running ? ' on' : st.done ? ' done' : '');
   const lastStep = ev.filter(e => e.step !== undefined).pop();
   $('trainText').textContent = st.running ? `training · ${lastStep ? `${lastStep.stage} step ${lastStep.step}` : 'starting'}`
     : st.done ? 'training finished' : ev.length ? 'training stopped' : 'no training run';
-
-  // Stage progress: steps are counted from the start of each stage.
-  const rows = [];
-  let offset = 0; const lossSeries = [];
+  // Stage progress, with each stage's steps counted from its own start.
+  const rows = [], lossSeries = [], f1 = [];
+  const vals = ev.filter(e => e.event === 'val' || e.event === 'done');
+  let offset = 0;
   for (const [stage, label, colour] of STAGES) {
     const begin = ev.find(e => e.stage === stage && e.event === 'begin');
     const steps = ev.filter(e => e.stage === stage && e.loss !== undefined && !e.event);
     const done = steps.length ? steps[steps.length - 1].step + 1 : 0;
     const total = begin ? begin.total : null;
-    const frac = total ? Math.min(1, done / total) : 0;
     rows.push(h('span', {}, h('span', { class: 'chip', style: { background: colour } }), label),
-      h('div', { class: 'prog' }, h('i', { style: { width: `${(frac * 100).toFixed(1)}%`, background: colour } })),
+      h('div', { class: 'prog' }, h('i', { style: { width: `${(total ? Math.min(1, done / total) * 100 : 0).toFixed(1)}%`, background: colour } })),
       h('span', { class: 'num' }, total ? `${done}/${total}` : '–'));
     lossSeries.push({ name: stage, colour, points: steps.map(e => [offset + e.step, e.loss]) });
+    f1.push({ name: stage, colour, points: vals.filter(v => v.stage === stage).map(v => [offset + v.step, v.macro_f1]) });
     if (total) offset += total;
   }
   $('stages').replaceChildren(...rows);
   chart($('lossChart'), lossSeries);
-
-  const vals = ev.filter(e => e.event === 'val' || e.event === 'done');
-  const f1 = [];
-  let off2 = 0;
-  for (const [stage, , colour] of STAGES) {
-    const begin = ev.find(e => e.stage === stage && e.event === 'begin');
-    f1.push({ name: stage, colour, points: vals.filter(v => v.stage === stage).map(v => [off2 + v.step, v.macro_f1]) });
-    if (begin) off2 += begin.total;
-  }
   chart($('f1Chart'), f1, { yMin: 0, yMax: Math.max(0.6, ...vals.map(v => v.macro_f1 || 0)) });
-
   if (vals.length) {
     const keys = [...new Set(vals.flatMap(v => Object.keys(v)))].filter(k => !['time', 'stage', 'step', 'event'].includes(k));
     $('valTable').replaceChildren(
-      h('tr', {}, h('th', {}, 'evaluation'), ...keys.map(k => h('th', {}, k.replace('f1_', 'F1 ').replace('_', ' ')))),
+      h('tr', {}, h('th', {}, 'evaluation'), ...keys.map(k => h('th', {}, k.replace('f1_', 'F1 ').replace(/_/g, ' ')))),
       ...vals.map(v => h('tr', {}, h('td', {}, `${v.stage} ${v.event === 'done' ? 'final' : 'step ' + v.step}`),
         ...keys.map(k => h('td', {}, v[k] === undefined || v[k] === null ? '' : Number(v[k]).toFixed(3))))));
+  } else {
+    $('valTable').replaceChildren();
   }
 }
 
 // ---------- controls ----------
-$('go').onclick = () => analyse(false);
-$('sample').onclick = async () => {
-  $('sample').disabled = true;
-  try {
-    const s = await (await fetch('/api/sample')).json();
-    $('text').value = s.text;
-    $('bookNav').hidden = true; library.current = null;
-    await analyse(false);
-    $('unitInfo').textContent += ` · from ${s.source}`;
-  } catch (e) { $('err').textContent = e.message; }
-  finally { $('sample').disabled = false; }
-};
-$('text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) analyse(false); });
-$('layer').oninput = e => { state.layer = +e.target.value; render(); };
-$('showFocus').onchange = render;
-$('showGuess').onchange = render;
-$('follow').onchange = () => { state.liveMtime = null; loadCheckpoints(); };
-$('play').onclick = () => {
-  if (!state.result) return;
-  if (state.playing) { clearInterval(state.playing); state.playing = null; $('play').textContent = '▶'; return; }
-  const L = state.result.layers.length - 1;
-  state.layer = 0; render(); $('layer').value = 0; $('play').textContent = '■';
-  state.playing = setInterval(() => {
-    if (state.layer >= L) { clearInterval(state.playing); state.playing = null; $('play').textContent = '▶'; return; }
-    state.layer++; $('layer').value = state.layer; render();
-  }, 900);
-};
-document.addEventListener('keydown', e => {
-  if (!state.result || ['TEXTAREA', 'SELECT', 'INPUT'].includes(e.target.tagName)) return;
-  const node = nodeAt(finalTree(), state.path);
-  if (/^[0-4]$/.test(e.key) && node.children && node.children[+e.key].chars) {
-    state.path = [...state.path, +e.key]; render();
-  } else if ((e.key === 'Backspace' || e.key === 'ArrowUp' || e.key === 'Escape') && state.path.length) {
-    state.path = state.path.slice(0, -1); render(); e.preventDefault();
-  } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && state.path.length) {
-    const last = state.path[state.path.length - 1] + (e.key === 'ArrowRight' ? 1 : -1);
-    if (last >= 0 && last < 5) { state.path = [...state.path.slice(0, -1), last]; render(); }
-  } else if (e.key === '[' || e.key === ']') {
-    const L = state.result.layers.length - 1;
-    state.layer = Math.max(0, Math.min(L, state.layer + (e.key === ']' ? 1 : -1)));
-    $('layer').value = state.layer; render();
-  }
-});
-window.addEventListener('resize', loadStatus);
-
-(async () => {
-  await loadCheckpoints();
-  loadStatus();
-  const params = new URLSearchParams(location.search);
-  if ($('ckpt').value && params.has('book')) {
-    await loadBook(params.get('book'), +(params.get('part') || 0));
-  } else if (params.has('books')) {
-    openBooks();
-  } else if ($('ckpt').value && params.has('sample')) {
-    $('sample').click();
-  } else if ($('ckpt').value) {
-    const wanted = pathFromHash();
-    const startLayer = new URLSearchParams(location.search).get('layer');
-    await analyse(false);
-    if (!state.result) return;
-    if (wanted.length && nodeAt(finalTree(), wanted)) state.path = wanted;
-    if (startLayer !== null) {
-      state.layer = Math.max(0, Math.min(state.result.layers.length - 1, +startLayer || 0));
-      $('layer').value = state.layer;
+function setupControls() {
+  $('go').onclick = () => analyse();
+  $('text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) analyse(); });
+  $('text').addEventListener('input', () => { leaveBook(); S.chars = false; });
+  $('ckpt').onchange = () => {
+    if ($('ckpt').value !== 'live') $('follow').checked = false;
+    if (S.R) analyse({ keepPath: true });
+    readFace();
+  };
+  $('follow').onchange = async () => {
+    if (!$('follow').checked) return;
+    await loadCheckpoints({ first: true });
+    if (S.R && $('ckpt').value === 'live') analyse({ keepPath: true });
+  };
+  $('sample').onclick = async () => {
+    $('sample').disabled = true;
+    try {
+      const s = await (await fetch('/api/sample')).json();
+      setText(s.text, false);
+      leaveBook();
+      await analyse();
+      if (S.R) $('unitInfo').textContent += ` · from ${s.source}`;
+    } catch (e) { $('err').textContent = e.message; }
+    finally { $('sample').disabled = false; }
+  };
+  $('bookBtn').onclick = openBooks;
+  $('bookClose').onclick = () => $('bookDialog').close();
+  $('bookSearch').oninput = renderBooks;
+  $('bookLang').onchange = renderBooks;
+  $('bookRights').onchange = renderBooks;
+  $('bookPrev').onclick = () => library.current && loadBook(library.current.id, library.current.part - 1);
+  $('bookNext').onclick = () => library.current && loadBook(library.current.id, library.current.part + 1);
+  $('layer').oninput = e => { S.layer = +e.target.value; render(); };
+  $('showFocus').onchange = render;
+  $('showGuess').onchange = render;
+  $('play').onclick = () => {
+    if (!S.R) return;
+    if (S.playing) { clearInterval(S.playing); S.playing = null; $('play').textContent = '▶'; return; }
+    const last = S.R.layers.length - 1;
+    S.layer = 0; render(); $('play').textContent = '■';
+    S.playing = setInterval(() => {
+      if (S.layer >= last) { clearInterval(S.playing); S.playing = null; $('play').textContent = '▶'; return; }
+      S.layer++; render();
+    }, 900);
+  };
+  document.addEventListener('keydown', e => {
+    if (!S.R || ['TEXTAREA', 'SELECT', 'INPUT'].includes(e.target.tagName) || $('bookDialog').open) return;
+    const node = nodeAt(S.path);
+    if (/^[0-4]$/.test(e.key) && !node.leafList && nodeAt([...S.path, +e.key]).words) {
+      go([...S.path, +e.key]);
+    } else if (['Backspace', 'ArrowUp', 'Escape'].includes(e.key) && S.path.length) {
+      go(S.path.slice(0, -1)); e.preventDefault();
+    } else if (['ArrowLeft', 'ArrowRight'].includes(e.key) && S.path.length) {
+      const last = S.path[S.path.length - 1] + (e.key === 'ArrowRight' ? 1 : -1);
+      if (last >= 0 && last < BRANCH) go([...S.path.slice(0, -1), last]);
+    } else if (e.key === '[' || e.key === ']') {
+      S.layer = Math.max(0, Math.min(S.R.layers.length - 1, S.layer + (e.key === ']' ? 1 : -1)));
+      render();
     }
-    render();
-  }
+  });
+  window.addEventListener('resize', () => { renderTraining(); cubeRedraw(); });
+}
+
+function pathFromHash() {
+  const m = location.hash.match(/^#([0-4](?:\.[0-4])*)$/);
+  return m ? m[1].split('.').map(Number) : [];
+}
+
+// Start: ?book=id&part=n opens a book part, ?books the library, ?sample a random stretch;
+// otherwise the text in the box is analysed. #a.b.c opens that node; ?layer=k that layer.
+(async () => {
+  setupCube();
+  setupControls();
+  await loadCheckpoints({ first: true });
+  loadStatus();
   setInterval(loadStatus, 5000);
   setInterval(loadCheckpoints, 10000);
+  const params = new URLSearchParams(location.search), wanted = pathFromHash();
+  if (params.has('books')) { openBooks(); return; }
+  if (!$('ckpt').value) { $('err').textContent = 'No usable checkpoint yet: training writes the first one within a few minutes.'; return; }
+  if (params.has('book')) await loadBook(params.get('book'), +(params.get('part') || 0), wanted);
+  else if (params.has('sample')) $('sample').click();
+  else await analyse({ path: wanted });
+  if (S.R && params.has('layer')) {
+    S.layer = Math.max(0, Math.min(S.R.layers.length - 1, +params.get('layer') || 0));
+    render();
+  }
 })();
 </script>
 </body>

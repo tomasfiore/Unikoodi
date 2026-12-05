@@ -36,6 +36,11 @@ attributions:
   TinyStories — Community Data License Agreement Sharing 1.0 (CDLA-Sharing-1.0)
     Eldan & Li (2023). https://huggingface.co/datasets/roneneldan/TinyStories
 
+  Paintings and film stills — Wikimedia Commons, licence per file
+    scripts/download_pictures.py keeps only public-domain, CC0, CC BY and CC BY-SA files and
+    records each one's author and licence in library/pictures/manifest.json; credit the
+    CC BY / CC BY-SA ones when you share them (or pictures made from them).
+
   Lichess puzzle database — Creative Commons CC0 1.0 (public domain dedication)
     https://database.lichess.org/#puzzles
 

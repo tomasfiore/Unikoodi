@@ -70,24 +70,141 @@ def load_goemotions(split: str) -> list:
     return out
 
 
-BRIGHTER_EMOTIONS = ("anger", "fear", "joy", "sadness", "surprise")  # English: disgust not annotated
+BRIGHTER_EMOTIONS = ("anger", "disgust", "fear", "joy", "sadness", "surprise")
 
 
-def load_brighter() -> list:
-    """BRIGHTER (SemEval-2025 Task 11) English: multi-label anger, fear, joy, sadness, surprise.
+def load_brighter(languages=None) -> list:
+    """BRIGHTER (SemEval-2025 Task 11): multi-label anger, disgust, fear, joy, sadness, surprise in
+    up to 28 languages (library/emotion/brighter/<language>/).
 
-    Rows are (text, y, src, mask): the mask marks the labels BRIGHTER annotates, so disgust,
-    trust, anticipation and neutral (a text without the five may still show trust) are left
-    out of the loss and the metrics instead of being taught as absent.
+    Rows are (text, y, src, mask), src "brighter-<language>" ("brighter-en" for English). The mask
+    marks the labels a row is annotated for: a language that leaves one out (English has no
+    disgust) has no value there, and trust, anticipation and neutral are never annotated (a text
+    without the six may still show trust), so they are left out of the loss and the metrics.
     """
-    mask = labels_vector(BRIGHTER_EMOTIONS)
+    base = LIB / "emotion" / "brighter"
     out = []
-    for split in ("train", "dev", "test"):
-        for r in _parquet(LIB / "emotion" / "brighter" / "eng" / f"{split}.parquet"):
-            text = (r["text"] or "").strip()
-            if len(text) >= 2:
-                out.append((text, labels_vector([e for e in BRIGHTER_EMOTIONS if r[e]]), "brighter-en", mask))
+    for folder in sorted(p for p in base.iterdir() if p.is_dir()):
+        language = folder.name
+        if languages and language not in languages:
+            continue
+        src = "brighter-en" if language == "eng" else f"brighter-{language}"
+        for split in sorted(folder.glob("*.parquet")):
+            for r in _parquet(split):
+                text = (r["text"] or "").strip()
+                if len(text) < 2:
+                    continue
+                known = [e for e in BRIGHTER_EMOTIONS if r.get(e) is not None]
+                if not known:
+                    continue
+                out.append((text, labels_vector([e for e in known if r[e]]), src, labels_vector(known)))
     return out
+
+
+# --- research-only text sets (scripts/download_emotion_data.py) -------------------------------
+
+def _mask_except(*unknown) -> list:
+    return [0.0 if label in unknown else 1.0 for label in LABELS]
+
+
+def load_tweet_eval() -> tuple:
+    """TweetEval emotion: one of anger, joy, optimism (anticipation and joy), sadness per tweet."""
+    base = LIB / "emotion" / "tweet_eval"
+    names = [["anger"], ["joy"], ["anticipation", "joy"], ["sadness"]]
+    mask = labels_vector(["anger", "joy", "anticipation", "sadness"])
+    split = {}
+    for name in ("train", "validation", "test"):
+        path = base / f"{name}.parquet"
+        split[name] = [(r["text"], labels_vector(names[r["label"]]), "tweet-eval", mask)
+                       for r in _parquet(path)] if path.exists() else []
+    return split["train"], split["validation"] + split["test"]
+
+
+EMPATHETIC_TO_PLUTCHIK = {
+    "afraid": ["fear"], "angry": ["anger"], "annoyed": ["anger"], "anticipating": ["anticipation"],
+    "anxious": ["fear"], "apprehensive": ["fear"], "ashamed": ["sadness"], "caring": ["trust"],
+    "confident": ["trust"], "content": ["joy"], "devastated": ["sadness"], "disappointed": ["sadness"],
+    "disgusted": ["disgust"], "embarrassed": ["sadness"], "excited": ["joy", "anticipation"],
+    "faithful": ["trust"], "furious": ["anger"], "grateful": ["joy", "trust"], "guilty": ["sadness"],
+    "hopeful": ["anticipation"], "impressed": ["surprise"], "jealous": ["anger"], "joyful": ["joy"],
+    "lonely": ["sadness"], "nostalgic": ["sadness"], "prepared": ["anticipation"], "proud": ["joy"],
+    "sad": ["sadness"], "sentimental": ["sadness"], "surprised": ["surprise"], "terrified": ["fear"],
+    "trusting": ["trust"],
+}
+
+
+def load_empathetic() -> tuple:
+    """EmpatheticDialogues: the situation each conversation was written about, labelled with the
+    emotion it was written for (32 mapped onto Plutchik's 8; neutral is not annotated)."""
+    import csv
+    base = LIB / "emotion" / "empathetic_dialogues" / "empatheticdialogues"
+    mask = _mask_except("neutral")
+    split = {}
+    for name in ("train", "valid", "test"):
+        rows, seen = [], set()
+        path = base / f"{name}.csv"
+        if path.exists():
+            with open(path, encoding="utf-8", newline="") as f:
+                for r in csv.DictReader(f):
+                    if r["conv_id"] in seen or r["context"] not in EMPATHETIC_TO_PLUTCHIK:
+                        continue
+                    seen.add(r["conv_id"])
+                    text = r["prompt"].replace("_comma_", ",").strip()
+                    if len(text) >= 2:
+                        rows.append((text, labels_vector(EMPATHETIC_TO_PLUTCHIK[r["context"]]),
+                                     "empathetic-dialogues", mask))
+        split[name] = rows
+    return split["train"], split["valid"] + split["test"]
+
+
+DIALOGUE_LABELS = {"0": "neutral", "1": "anger", "2": "disgust", "3": "fear", "4": "joy", "5": "sadness",
+                   "6": "surprise"}
+
+
+def load_daily_dialog(neutral_share: float = 0.25) -> tuple:
+    """DailyDialog: every utterance with its emotion (none = neutral; no anticipation or trust).
+    Most lines are neutral, so only `neutral_share` of those are kept (always the same ones)."""
+    base = LIB / "emotion" / "daily_dialog"
+    mask = _mask_except("anticipation", "trust")
+    split = {}
+    for name in ("train", "validation", "test"):
+        rows = []
+        texts = base / name / name / f"dialogues_{name}.txt"
+        labels = base / name / name / f"dialogues_emotion_{name}.txt"
+        if texts.exists():
+            for line, tags in zip(texts.read_text(encoding="utf-8").splitlines(),
+                                  labels.read_text(encoding="utf-8").splitlines()):
+                for text, tag in zip(line.split("__eou__"), tags.split()):
+                    text = re.sub(r"\s+([,.!?;:'])", r"\1", text.strip()).replace(" ' ", "'")
+                    label = DIALOGUE_LABELS.get(tag)
+                    if len(text) < 2 or label is None:
+                        continue
+                    keep = int(hashlib.md5(text.encode()).hexdigest(), 16) % 100 < neutral_share * 100
+                    if label == "neutral" and not keep:
+                        continue
+                    rows.append((text, labels_vector([label]), "daily-dialog", mask))
+        split[name] = rows
+    return split["train"], split["validation"] + split["test"]
+
+
+def load_meld() -> tuple:
+    """MELD: lines of dialogue from the TV series Friends with their emotion (text only)."""
+    import csv
+    base = LIB / "emotion" / "meld"
+    mask = _mask_except("anticipation", "trust")
+    split = {}
+    for name in ("train", "dev", "test"):
+        rows = []
+        path = base / f"{name}_sent_emo.csv"
+        if path.exists():
+            with open(path, encoding="utf-8", newline="") as f:
+                for r in csv.DictReader(f):
+                    text = r["Utterance"].strip()
+                    label = r["Emotion"].strip().lower()
+                    if len(text) >= 2 and label in LABELS:
+                        rows.append((text, labels_vector([label]), "meld", mask))
+        split[name] = rows
+    return split["train"], split["dev"] + split["test"]
 
 
 def load_dair(split: str) -> list:
@@ -184,11 +301,25 @@ def gutenberg_body(text: str) -> str:
     return re.sub(r"\s+", " ", body).strip()
 
 
-def load_books(public_domain_only: bool = False) -> list:
-    """Book bodies for language pretraining; optionally without COPYRIGHTED Gutenberg eBooks."""
+def load_books(public_domain_only: bool = False, world: bool = True) -> list:
+    """Book bodies for language pretraining: library/books/*.txt and, with `world`, the
+    multilingual library/books/world/<language>/*.txt (58 languages).
+
+    public_domain_only leaves out COPYRIGHTED Gutenberg eBooks, and world books whose digested
+    Unit (unit_library/books/world/) does not say "public domain" (life + 70 years).
+    """
+    from .. import paths
     from ..licences import COPYRIGHTED_EBOOK
+    from ..unit import Unit
+    files = sorted((LIB / "books").glob("*.txt"))
+    if world:
+        files += sorted((LIB / "books" / "world").glob("*/*.txt"))
     out = []
-    for p in sorted((LIB / "books").glob("*.txt")):
+    for p in files:
+        if public_domain_only and p.parent.parent.name == "world":
+            unit = paths.units_dir() / "books" / "world" / p.parent.name / f"{p.stem}.unit"
+            if not unit.exists() or Unit.peek(unit)["extra"].get("copyright") != "public domain":
+                continue
         raw = p.read_text(encoding="utf-8", errors="replace")
         if public_domain_only and COPYRIGHTED_EBOOK.search(raw[:5000]):
             continue
@@ -325,24 +456,30 @@ def language_of(src: str) -> str:
     return "fi" if src.endswith("-fi") or src.endswith("_fi") else "en"
 
 
+VAL_PER_SOURCE = 3000   # validation items kept per source, so evaluating stays quick
+
+
 def build_datasets(lex: ColourLexicon | None, limit: int | None = None, neutral_per_source: int = 0,
-                   balance: bool = False, licence: str = "research", neutral_sentences_per_source: int = 0):
-    """Train and validation items: {"text", "y" (9 labels), "src", "lang", "col" (11 colours or None),
-    "m" (9 label weights: 0 for labels the source does not annotate)}.
+                   balance: bool = False, licence: str = "research", neutral_sentences_per_source: int = 0,
+                   pictures: bool = False):
+    """Train and validation items: {"text" or "face", "y" (9 labels), "src", "lang", "col" (11 colours
+    or None), "m" (9 label weights: 0 for labels the source does not annotate)}.
 
     lex:                word-colour lexicon for colour targets; None = colours from the emotion
                         labels (EMOTION_SLOTS), as "commercial" training does.
-    licence:            "commercial" leaves out non-commercial sources (dair-ai/emotion) and
-                        copyrighted books; "research" uses everything.
+    licence:            which sources may be used (LICENCE_SOURCES): "commercial" only commercially
+                        usable ones; "research" everything downloaded.
+    pictures:           add the face datasets the licence allows ("face": 48 x 48 grey uint8).
     neutral_per_source: add that many neutral prose openings per Wikipedia (see neutral_prose).
     neutral_sentences_per_source: add that many short neutral Wikipedia sentences per language
                         (see neutral_sentences).
     balance:            repeat Finnish training items until they roughly match English in size and
                         emotion mix (see balance_languages).
-    limit:            keep an evenly spread subset of each split, for quick test runs.
+    limit:              keep an evenly spread subset of each split, for quick test runs.
     """
+    from .faces import load_faces
+    sources = set(LICENCE_SOURCES[licence])
     train, val = [], []
-
     every = [1.0] * len(LABELS)
 
     def add(rows, dest=None):
@@ -350,23 +487,49 @@ def build_datasets(lex: ColourLexicon | None, limit: int | None = None, neutral_
             item = {"text": text, "y": y, "src": src, "lang": language_of(src), "m": mask[0] if mask else every}
             (dest if dest is not None else (val if held_out(text) else train)).append(item)
 
+    def add_split(loaded):
+        add(loaded[0], train)
+        add(loaded[1], val)
+
     add(load_xed())
-    if "brighter" in LICENCE_SOURCES[licence]:
+    if "brighter" in sources:
         add(load_brighter())
     add(load_goemotions("train"), train)
     add(load_goemotions("validation"), val)
-    if licence == "research":
+    if "dair-emotion" in sources:
         add(load_dair("train"), train)
         add(load_dair("validation"), val)
+    for name, loader in (("tweet-eval", load_tweet_eval), ("empathetic-dialogues", load_empathetic),
+                         ("daily-dialog", load_daily_dialog), ("meld", load_meld)):
+        if name in sources:
+            add_split(loader())
     if neutral_per_source:
         add(neutral_prose(neutral_per_source, public_domain_only=licence == "commercial"))
     if neutral_sentences_per_source:
         add(neutral_sentences(neutral_sentences_per_source))
+    if pictures:
+        faces_train, faces_val = load_faces(sorted(sources))
+        for dest, rows in ((train, faces_train), (val, faces_val)):
+            dest += [{"face": face, "y": y, "src": src, "lang": "faces", "m": mask}
+                     for face, y, src, mask in rows]
+    val = _cap_per_source(val, VAL_PER_SOURCE)
     if limit:
         train = train[::max(1, len(train) // limit)][:limit]
         val = val[::max(1, len(val) // max(1, limit // 5))][:max(1, limit // 5)]
     for item in train + val:  # after the limit: colour targets only for what is kept
-        item["col"] = lex.target(item["text"]) if lex else emotion_colour_target(item["y"])
+        if "face" in item:
+            item["col"] = None if lex else emotion_colour_target(item["y"])
+        else:
+            item["col"] = lex.target(item["text"]) if lex else emotion_colour_target(item["y"])
     if balance:
         train = balance_languages(train)
     return train, val
+
+
+def _cap_per_source(items: list, cap: int) -> list:
+    """At most `cap` items per source, evenly spread, in their order."""
+    by_source = defaultdict(list)
+    for item in items:
+        by_source[item["src"]].append(item)
+    keep = {id(item) for rows in by_source.values() for item in rows[::max(1, -(-len(rows) // cap))]}
+    return [item for item in items if id(item) in keep]

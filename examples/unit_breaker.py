@@ -10,14 +10,17 @@
   (a hit block) or crumbles (a broken one), 0-5.
 * The **game state** is one Unit of typed cells: positions as five base-5 digit cells (a cell
   coordinate), velocities as unorm cells, lives and level as int cells (at most 5 each,
-  so five levels and five lives), the score as six base-5 digits.
+  so five levels and five lives), the score as six base-5 digits, the combo as two.
+
+Blocks hit one after another without the ball touching the slate score more: the second
+counts double, the third triple, up to five times.
 * The **records** (best score and level) are a Unit saved as a .unit file between games.
 
     python examples/unit_breaker.py            # menu: play, or watch the computer
     python examples/unit_breaker.py --demo     # the computer plays, printed frames
 
-Keys: ←/→ or A/D move the slate, space launches the ball, P pauses, U shows the Units,
-Q goes back to the menu / quits.
+Keys: ←/→ or A/D move the slate, space launches the ball (towards the way the slate is
+moving), P pauses, U shows the Units, Q goes back to the menu / quits.
 """
 from __future__ import annotations
 
@@ -46,6 +49,8 @@ from unikoodi import Unit
 
 FPS = 30
 SLATE, SLATE_Y = 5, SIDE - 2          # slate width and row
+RADIUS = 0.45                         # the ball, in game units; (ball_x, ball_y) is its square's corner
+MAX_COMBO = 5
 MAX_ANGLE = 1.05                      # radians from vertical at the slate's edge
 SLATE_SPEED, HOLD = 0.9, 5
 START_LIVES, MAX_LIVES = 3, 5
@@ -71,6 +76,7 @@ STATE = Layout(
     slate="pos", hold="int", leftward="bool", aim=("signed", 2.0),
     stuck="bool", lives="int", level="int", score=("count", 6), hits=("count", 2),
     flash=("count", 3), alert=("count", 2), alert_kind="int", tick="bool", new_best="bool",
+    combo=("count", 2),
 )
 get, put = STATE.get, STATE.set
 
@@ -106,15 +112,18 @@ def blocks_left(blocks: Unit) -> int:
 
 
 def fade(sparks: Unit) -> Unit:
-    return sparks.map_values(lambda v: max(0, v - 1))
+    return sparks.map(lambda v: max(0, v - 1))
 
 
 # ---------------------------------------------------------------------------
 # Rules
 # ---------------------------------------------------------------------------
 
+MIN_SPEED, MAX_SPEED = 0.48, 0.9     # game units per frame; below 1, so the ball never skips a cell
+
+
 def speed_for(s: Unit) -> float:
-    return min(0.85, 0.4 + 0.035 * get(s, "level") + 0.008 * min(get(s, "hits"), 25))
+    return min(MAX_SPEED, MIN_SPEED + 0.035 * get(s, "level") + 0.008 * min(get(s, "hits"), 25))
 
 
 def new_game(records: Unit, auto: bool = False, show: int = 0, screen: int = PLAYING) -> tuple:
@@ -124,20 +133,32 @@ def new_game(records: Unit, auto: bool = False, show: int = 0, screen: int = PLA
 
 
 def start_ball(s: Unit) -> Unit:
-    return put(s, stuck=True, hits=0, flash=FPS * 2)
+    return put(s, stuck=True, hits=0, combo=0, flash=FPS * 2)
 
 
-def launch(s: Unit) -> Unit:
-    angle = random.uniform(-0.6, 0.6)
+def launch(s: Unit, direction: int = 0) -> Unit:
+    """Off the slate: straight up give or take a little, leaning the way the slate moves."""
+    angle = random.uniform(-0.3, 0.3) + 0.45 * direction
     speed = speed_for(s)
     return put(s, stuck=False, vx=speed * math.sin(angle), vy=-speed * math.cos(angle))
 
 
 def hit(s: Unit, blocks: Unit, sparks: Unit, x: int, y: int) -> tuple:
+    """One hit on the block covering cell (x, y); points times the combo."""
     path = block_path(x, y)
     hp = blocks.value(path) - 1
-    s = put(s, score=get(s, "score") + (6 if hp == 0 else 1))
+    combo = min(MAX_COMBO, get(s, "combo") + 1)
+    s = put(s, score=get(s, "score") + (6 if hp == 0 else 1) * combo, combo=combo)
     return s, blocks.with_value(path, hp), sparks.with_value(path, 5)
+
+
+def _touching(blocks: Unit, lead: float, a: float, b: float, across: bool):
+    """The first block cell at the ball's leading edge `lead`, between `a` and `b` along it."""
+    for t in (a, b):
+        x, y = (int(lead), int(t)) if across else (int(t), int(lead))
+        if block_at(blocks, x, y):
+            return x, y
+    return None
 
 
 def physics(s: Unit, blocks: Unit, sparks: Unit) -> tuple:
@@ -153,28 +174,40 @@ def physics(s: Unit, blocks: Unit, sparks: Unit) -> tuple:
     x, y, vx, vy = (get(s, k) for k in ("ball_x", "ball_y", "vx", "vy"))
     s = put(s, trail2_x=get(s, "trail_x"), trail2_y=get(s, "trail_y"), trail_x=x, trail_y=y)
 
-    nx = x + vx                                         # across; (x, y) is the ball's corner
+    # The ball is a disc in a unit square whose corner is (x, y). It hits a block when its
+    # leading edge enters one, anywhere along that edge (both cells it spans are looked at).
+    low, high = 0.5 - RADIUS, 0.5 + RADIUS - 1e-6
+    nx = x + vx                                         # across
     if nx < 0:
         nx, vx = -nx, -vx
     elif nx >= SIDE - 1:
         nx, vx = 2 * (SIDE - 1) - nx - 1e-3, -vx
-    elif int(nx) != int(x) and block_at(blocks, int(nx), int(y)):
-        s, blocks, sparks = hit(s, blocks, sparks, int(nx), int(y))
-        nx, vx = x, -vx
+    else:
+        lead = nx + (high if vx > 0 else low)
+        if int(lead) != int(x + (high if vx > 0 else low)):
+            cell = _touching(blocks, lead, y + low, y + high, across=True)
+            if cell:
+                s, blocks, sparks = hit(s, blocks, sparks, *cell)
+                nx, vx = x, -vx
     ny = y + vy                                         # up and down
     bounced = False
     if ny < 0:
         ny, vy = -ny, -vy
-    elif int(ny) != int(y) and ny < SIDE and block_at(blocks, int(nx), int(ny)):
-        s, blocks, sparks = hit(s, blocks, sparks, int(nx), int(ny))
-        ny, vy, bounced = y, -vy, True
+    elif ny < SIDE - 1:
+        lead = ny + (high if vy > 0 else low)
+        if int(lead) != int(y + (high if vy > 0 else low)):
+            cell = _touching(blocks, lead, nx + low, nx + high, across=False)
+            if cell:
+                s, blocks, sparks = hit(s, blocks, sparks, *cell)
+                ny, vy, bounced = y, -vy, True
     slate = get(s, "slate")
     centre = nx + 0.5
     # "<=": positions are stored to the cell, so the ball can land exactly on the slate's row
     if vy > 0 and y <= SLATE_Y - 1 <= ny and slate - 0.5 <= centre <= slate + SLATE + 0.5:
         offset = max(-1.0, min(1.0, (centre - (slate + SLATE / 2)) / (SLATE / 2)))
-        s = put(s, hits=get(s, "hits") + 1, aim=random.uniform(-2, 2))
-        speed, angle = speed_for(s), offset * MAX_ANGLE
+        s = put(s, hits=get(s, "hits") + 1, combo=0, aim=random.uniform(-2, 2))
+        # A whisker of randomness, so the ball never settles into one endless path.
+        speed, angle = speed_for(s), offset * MAX_ANGLE + random.uniform(-0.04, 0.04)
         vx, vy, ny = speed * math.sin(angle), -speed * math.cos(angle), SLATE_Y - 1.01
     if not bounced and ny >= SIDE:                      # lost the ball
         lives = get(s, "lives") - 1
@@ -197,10 +230,26 @@ def physics(s: Unit, blocks: Unit, sparks: Unit) -> tuple:
     return s, blocks, sparks
 
 
-def computer(s: Unit) -> Unit:
-    """Keeps the slate under the ball, aiming with a random offset; launches by itself."""
+def aim_at(s: Unit, blocks: Unit) -> float:
+    """Where on the slate (units from its centre) the ball should land to fly at a block: the
+    lowest block nearest the ball, which is usually the one in reach. Walls are not used."""
+    targets = [(x, y) for x in range(0, SIDE, 5) for y in range(SIDE) if block_at(blocks, x, y)]
+    if not targets:
+        return 0.0
+    bx = get(s, "ball_x") + 0.5
+    tx, ty = max(targets, key=lambda t: (t[1], -abs(t[0] + 2.5 - bx)))
+    angle = math.atan2(tx + 2.5 - bx, SLATE_Y - ty - 1)
+    offset = max(-0.9, min(0.9, angle / MAX_ANGLE))
+    return offset * SLATE / 2
+
+
+def computer(s: Unit, blocks: Unit | None = None) -> Unit:
+    """Keeps the slate under the ball, aiming it at a block when it knows where they are
+    (otherwise at a random offset); launches by itself."""
     if get(s, "stuck"):
         return launch(s) if get(s, "flash") < FPS else s
+    if blocks is not None and get(s, "vy") > 0 and get(s, "ball_y") > SIDE / 2:
+        s = put(s, aim=aim_at(s, blocks) + random.uniform(-0.3, 0.3) * get(s, "tick"))
     target = get(s, "ball_x") + 0.5 - get(s, "aim") - SLATE / 2
     slate = get(s, "slate")
     move = max(-SLATE_SPEED, min(SLATE_SPEED, target - slate))
@@ -240,7 +289,7 @@ def tick(game: tuple, keys: set):
             return new_game(records, False, get(s, "show"))
         if pressed(keys, "c"):
             return new_game(records, True, get(s, "show"))
-        return (*physics(computer(s), blocks, sparks), records)
+        return (*physics(computer(s, blocks), blocks, sparks), records)
     if screen in (OVER, WON):
         if pressed(keys, " ", 10, 13):
             return new_game(records, get(s, "auto"), get(s, "show"))
@@ -250,11 +299,12 @@ def tick(game: tuple, keys: set):
     if screen == PAUSED:
         return s, blocks, sparks, records
     if get(s, "auto"):
-        s = computer(s)
+        s = computer(s, blocks)
     else:
-        s = player(s, pressed(keys, 260, "a"), pressed(keys, 261, "d"))   # KEY_LEFT, KEY_RIGHT
+        left, right = pressed(keys, 260, "a"), pressed(keys, 261, "d")    # KEY_LEFT, KEY_RIGHT
+        s = player(s, left, right)
         if get(s, "stuck") and pressed(keys, " ", 259):                   # space or KEY_UP
-            s = launch(s)
+            s = launch(s, right - left)
     s, blocks, sparks = physics(s, blocks, sparks)
     if get(s, "screen") in (OVER, WON) and not get(s, "auto"):
         s, records = finish(s, records)
@@ -307,11 +357,11 @@ def draw_field(s: Unit, blocks: Unit, sparks: Unit) -> Unit:
 
 
 HP_COLOURS = {"1": "cyan", "2": "green", "3": "yellow", "4": "magenta", "5": "red"}
-STYLE = {"o": ("██", "white", True), "u": ("▐▌", "yellow", False), "t": ("▐▌", "red", False),
+STYLE = {"o": ("██", "white", True), "u": ("▐▌", "yellow", False), "t": ("▐▌", "yellow", False),
          "P": ("▀▀", "green", True),
          "a": ("▓▓", "yellow", True), "b": ("▒▒", "yellow", False), "c": ("░░", "red", False)}
 TERMINAL = {"priority": " cbaABCDE12345*Ptuo", "minimum": {"P": 0.2}, "points": "otu"}  # see field_rows
-PIXELS = {"o": ("white", True, False), "u": ("yellow", False, True), "t": ("red", False, True),
+PIXELS = {"o": ("white", True, False), "u": ("yellow", False, False), "t": ("yellow", False, True),
           "P": ("green", True, False), "*": ("white", True, False),
           "a": ("yellow", True, False), "b": ("yellow", False, False), "c": ("red", False, True),
           **{d: (c, False, False) for d, c in HP_COLOURS.items()},
@@ -354,9 +404,12 @@ def draw(scr, game: tuple):
     scr.put(9, x, "lives " + "■" * lives + "□" * (MAX_LIVES - lives), "red")
     scr.put(10, x, f"blocks left {blocks_left(blocks)}")
     speed = speed_for(s)
-    bar = round((speed - 0.4) / 0.45 * 16)
-    scr.put(11, x, "speed " + "▮" * bar + "▯" * (16 - bar), "red" if bar > 11 else "yellow")
+    bar = 1 + round((speed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED) * 15)
+    scr.put(11, x, "speed " + "█" * bar + "░" * (16 - bar), "red" if bar > 11 else "yellow")
     scr.put(12, x, f"record {RECORDS.get(records, 'breaker_score')}", "green")
+    combo = get(s, "combo")
+    if combo > 1 and not get(s, "stuck"):
+        scr.put(10, x + 17, f"combo ×{combo}", "magenta", True)
     scr.put(14, x, "←/→ A/D move  space launch", "blue")
     scr.put(15, x, "P pause  U units  Q menu", "blue")
     show = get(s, "show")
@@ -396,7 +449,7 @@ def demo(frames: int, every: int) -> tuple:
     """The computer plays without curses, printing every `every`th frame."""
     s, blocks, sparks, _ = new_game(None, auto=True)
     for frame in range(frames):
-        s, blocks, sparks = physics(computer(s), blocks, sparks)
+        s, blocks, sparks = physics(computer(s, blocks), blocks, sparks)
         if frame % every == 0:
             rows = field_rows(draw_field(s, blocks, sparks), **TERMINAL)
             print("\n".join("".join(c * 2 for c in row) for row in rows))

@@ -6,7 +6,8 @@ try:
 except ImportError:  # the [image] extra is not installed
     raise unittest.SkipTest("needs the [image] extra") from None
 
-from unikoodi.image import pixel_order, text_to_image
+from unikoodi.cells import Colour
+from unikoodi.image import colours_to_image, pixel_order, to_characters
 from unikoodi.unit import Unit
 
 
@@ -29,7 +30,7 @@ class LayoutTests(unittest.TestCase):
     def test_paths_interleave_rows_and_columns(self):
         order = pixel_order(25)
         self.assertEqual(len(set(order)), 625)                  # every pixel exactly once
-        u = Unit("x" * 625)
+        u = Unit.from_values([0] * 625)
         for i, (y, x) in enumerate(order):
             p = u.path_of(i)
             self.assertEqual((p[0] * 5 + p[2], p[1] * 5 + p[3]), (y, x))
@@ -61,12 +62,22 @@ class RoundTripTests(unittest.TestCase):
                 grey = img.convert("L").convert("RGB")
                 self.assertLess(mean_error(grey, back), 2)
 
-    def test_alphabets(self):
+    def test_cells_are_palette_colours(self):
         img = gradient(25, 25)
-        self.assertTrue(Unit.from_image(img, 25).text.isascii())
-        self.assertTrue(all(0x4E00 <= ord(c) < 0x5E00 for c in Unit.from_image(img, 25, "rgb4096").text))
-        self.assertTrue(all(0x2800 <= ord(c) < 0x2900 for c in Unit.from_image(img, 25, "gray256").text))
-        self.assertNotIn(" ", Unit.from_image(img, 25).text)
+        u = Unit.from_image(img, 25)
+        self.assertEqual(u.kinds(), {"colour": 625})
+        self.assertLessEqual(len(set(u.cells)), 64)
+        self.assertTrue(all(c % 85 == 0 for colour in u.cells for c in colour[:3]))
+        grey = Unit.from_image(img, 25, "gray256")
+        self.assertTrue(all(c.r == c.g == c.b for c in grey.cells))
+
+    def test_characters_for_text_models(self):
+        img = gradient(25, 25)
+        self.assertTrue(to_characters(Unit.from_image(img, 25)).isascii())
+        self.assertTrue(all(0x4E00 <= ord(c) < 0x5E00 for c in to_characters(Unit.from_image(img, 25, "rgb4096"),
+                                                                           "rgb4096")))
+        self.assertTrue(all(0x2800 <= ord(c) < 0x2900 for c in to_characters(Unit.from_image(img, 25, "gray256"),
+                                                                           "gray256")))
 
     def test_file_formats(self):
         img = gradient(60, 40)
@@ -96,9 +107,9 @@ class RoundTripTests(unittest.TestCase):
             u.save(Path(d) / "p.unit")
             self.assertEqual(Unit.load(Path(d) / "p.unit").to_image().tobytes(), u.to_image().tobytes())
 
-    def test_mixed_alphabets_rejected(self):
+    def test_non_colour_cells_rejected(self):
         with self.assertRaises(ValueError):
-            text_to_image("A" + chr(0x2800) * 24)
+            colours_to_image([Colour(0, 0, 0)] * 24 + ["A"])
 
 
 if __name__ == "__main__":

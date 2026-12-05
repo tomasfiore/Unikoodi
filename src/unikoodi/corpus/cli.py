@@ -8,6 +8,7 @@
     unikoodi corpus stats <unit>                  size, lengths, letters, words, branch layout
     unikoodi corpus emotions <unit>               emotions and colours of a sample of articles
     unikoodi corpus colour <folder>               attach an emotion colour to each .unit's header
+    unikoodi corpus upgrade <folder>              format-1 files (a character per cell) -> words
 """
 from __future__ import annotations
 
@@ -51,6 +52,9 @@ def main(argv=None):
     c.add_argument("--model", default=None, help="checkpoint (default models/emotion_color.pt)")
     c.add_argument("--windows", type=int, default=256)
     c.add_argument("--json", help="also save the results here")
+    u = sub.add_parser("upgrade", help="upgrade format-1 .unit files under a folder to format 2 (words)")
+    u.add_argument("folder")
+    u.add_argument("--workers", type=int, default=4)
     a = sub.add_parser("article", help="print one article from a digested Unit")
     a.add_argument("unit")
     a.add_argument("title")
@@ -78,6 +82,12 @@ def main(argv=None):
         results = colour_units(sorted(Path(args.folder).rglob("*.unit")), model, args.windows)
         print(render_colours(results))
         _save_json(results, args.json)
+    elif args.cmd == "upgrade":
+        from .upgrade import upgrade_folder
+        done = upgrade_folder(args.folder, args.workers)
+        print(f"upgraded {done['upgraded']} files, {len(done['errors'])} errors")
+        if done["errors"]:
+            sys.exit(1)
     elif args.cmd == "stats":
         result = corpus_stats(Path(args.unit))
         print(render_stats(result))

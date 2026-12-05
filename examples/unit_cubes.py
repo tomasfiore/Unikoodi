@@ -65,7 +65,7 @@ _CODE[ord("a")], _CODE[ord("b")] = A, B
 
 def to_grid(unit: Unit) -> np.ndarray:
     """A depth-6 Unit as a 25 x 25 x 25 grid of EMPTY / A / B."""
-    codes = np.frombuffer(unit.padded(6).encode("ascii"), dtype=np.uint8)
+    codes = np.frombuffer(unit.text.ljust(N ** 3).encode("ascii"), dtype=np.uint8)
     grid = np.zeros((N, N, N), dtype=np.int8)
     grid[X, Y, Z] = _CODE[codes]
     return grid
@@ -73,7 +73,7 @@ def to_grid(unit: Unit) -> np.ndarray:
 
 def to_unit(grid: np.ndarray) -> Unit:
     """The grid as a depth-6 Unit (cell order = path order)."""
-    return Unit(CHARS[grid[X, Y, Z]].tobytes().decode("ascii"))
+    return Unit.from_chars(CHARS[grid[X, Y, Z]].tobytes().decode("ascii"))  # one cell per character
 
 
 def _neighbours(mask: np.ndarray) -> np.ndarray:

@@ -16,6 +16,7 @@ sys.path.insert(0, str(EXAMPLES))
 
 import unit_breaker  # noqa: E402
 import unit_cubes  # noqa: E402
+import unit_racer  # noqa: E402
 import unit_rally  # noqa: E402
 import unitgame  # noqa: E402
 
@@ -86,7 +87,7 @@ class FieldTests(unittest.TestCase):
     def test_glyphs_are_bool_units(self):
         glyph = unitgame.GLYPHS["0"]
         self.assertEqual(glyph.depth(), 2)
-        self.assertEqual(glyph.nested_values()[1][:4], [True, False, False, True])
+        self.assertEqual(glyph.to_nested()[1][:4], [True, False, False, True])
 
 
 class RallyTests(unittest.TestCase):
@@ -153,8 +154,44 @@ class BreakerTests(unittest.TestCase):
         self.assertTrue(os.path.exists(unitgame.RECORDS_PATH))
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+class RacerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.game = unit_racer.Racer(seed=1, laps=1)
+
+    def test_monitor_is_a_625_square_depth8_unit(self):
+        g = self.game
+        for unit in (g.track, g.monitor):
+            self.assertEqual((unit.depth(), len(unit)), (8, 625 * 625))
+        picture = unit_racer.monitor_picture(g.monitor, unit_racer.palette_lut())
+        self.assertEqual(picture.shape, (625, 625, 3))
+        self.assertEqual(len(unit_racer.PALETTE), len(unit_racer.COLOURS))   # a Colour cell each
+
+    def test_car_position_digits_are_its_monitor_path(self):
+        car = unit_racer.set_car(unit_racer.CAR.new(), x=312.4, y=101.8)
+        values = car.values(padded=False)
+        xs, ys = values[:5], values[5:10]                 # fifth-pixels, five base-5 digits each
+        path = tuple(d for pair in zip(ys[:4], xs[:4]) for d in pair)
+        self.assertEqual(path, unit_racer.pixel_path(312, 101))
+
+    def test_processes_are_units_in_units_out(self):
+        g = unit_racer.Racer(seed=1, laps=1)
+        g.step({"up"})
+        self.assertIsInstance(g.controls[0], Unit)
+        self.assertEqual(g.controls[0].cells[:4], (True, False, False, False))
+        self.assertEqual(set(g.stats), {"track", "input", "driver", "physics", "contact", "race", "render"})
+
+    def test_a_race_on_autopilot_finishes(self):
+        g = unit_racer.Racer(seed=2, laps=1)
+        for _ in range(60 * unit_racer.FPS):
+            g.step(set(), autopilot=True)
+            if unit_racer.RACE.get(g.race, "phase") == 3:
+                break
+        self.assertEqual(unit_racer.RACE.get(g.race, "phase"), 3)
+        self.assertTrue(all(unit_racer.CAR.get(c, "finished") for c in g.cars))
+        records = g.record(unitgame.load_records())
+        self.assertGreater(unitgame.RECORDS.get(records, "racer_best"), 0)
 
 
 class CubesTests(unittest.TestCase):
@@ -181,3 +218,7 @@ class CubesTests(unittest.TestCase):
             a, b, crossed = unit_cubes.step(a, b, False, self.rng, 60 + t)
         self.assertEqual(crossed, 0)
         self.assertEqual(b.text.count("a") + a.text.count("b"), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -38,7 +38,7 @@ from pathlib import Path
 from unitgame import RECORDS, Layout, load_records, pressed, run, save_records
 
 from unikoodi import Unit
-from unikoodi.cells import decode, encode
+from unikoodi.cells import encode_v1
 
 START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 SIDE_CELL, CASTLE_CELL, EP_CELL, HALF_CELL, FULL_CELL = 64, 65, 69, 71, 74
@@ -51,36 +51,40 @@ VALUE = {"P": 100, "N": 320, "B": 330, "R": 500, "Q": 900, "K": 0}
 # Position Units
 # ---------------------------------------------------------------------------
 
-def _digits(n: int, width: int) -> str:
+def _digits(n: int, width: int) -> list:
+    """n as `width` base-5 digit cells, most significant first."""
     out = []
     for _ in range(width):
         n, d = divmod(n, 5)
-        out.append(encode(d))
-    return "".join(reversed(out))
+        out.append(d)
+    return out[::-1]
 
 
-def _number(text: str, at: int, width: int) -> int:
+def _number(cells, at: int, width: int) -> int:
     n = 0
-    for ch in text[at:at + width]:
-        n = n * 5 + decode(ch)
+    for d in cells[at:at + width]:
+        n = n * 5 + d
     return n
 
 
 def make_position(board: str, white: bool, castling: str, ep_file: int, half: int, full: int) -> Unit:
-    """board: 64 characters a1..h8; castling: some of "KQkq"; ep_file: 0 none, else file + 1."""
-    cells = (board + encode(white) + "".join(encode(c in castling) for c in "KQkq")
-             + _digits(ep_file, 2) + _digits(min(half, 124), 3) + _digits(min(full, 3124), 5))
-    return Unit(cells)
+    """board: 64 characters a1..h8; castling: some of "KQkq"; ep_file: 0 none, else file + 1.
+
+    The cells: 64 one-character words (the squares), a bool (white to move), four bools
+    (castling rights) and base-5 digit ints (en passant file, halfmove clock, move number).
+    """
+    return Unit.from_values([*board, white, *(c in castling for c in "KQkq"), *_digits(ep_file, 2),
+                             *_digits(min(half, 124), 3), *_digits(min(full, 3124), 5)])
 
 
 def parse(pos: Unit) -> tuple:
     """(board, white, castling, ep square or -1, halfmove, fullmove)."""
-    t = pos.text
-    castling = "".join(c for c, cell in zip("KQkq", t[CASTLE_CELL:CASTLE_CELL + 4]) if decode(cell))
-    white = decode(t[SIDE_CELL])
+    t = pos.cells
+    castling = "".join(c for c, right in zip("KQkq", t[CASTLE_CELL:CASTLE_CELL + 4]) if right)
+    white = t[SIDE_CELL]
     ep_file = _number(t, EP_CELL, 2)
     ep = (ep_file - 1) + (40 if white else 16) if ep_file else -1
-    return t[:64], white, castling, ep, _number(t, HALF_CELL, 3), _number(t, FULL_CELL, 5)
+    return "".join(t[:64]), white, castling, ep, _number(t, HALF_CELL, 3), _number(t, FULL_CELL, 5)
 
 
 def from_fen(fen: str) -> Unit:
@@ -104,7 +108,8 @@ def to_fen(pos: Unit) -> str:
 
 
 def key(pos: Unit) -> str:
-    return pos.text[:KEY_CELLS]
+    """The cells that make a position repeat (board, side, castling, en passant), as a string."""
+    return "".join(map(encode_v1, pos.cells[:KEY_CELLS]))
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +376,7 @@ class _Timeout(Exception):
 
 def material_judge(pos: Unit) -> int:
     """The default evaluation, for the side to move."""
-    return (1 if decode(pos.text[SIDE_CELL]) else -1) * evaluate(pos.text[:64])
+    return (1 if pos[SIDE_CELL] else -1) * evaluate(pos.text[:64])
 
 
 class Search:
@@ -598,7 +603,7 @@ def new_game(records, mode=4, level=3, screen=TITLE, show=False, advice=False, a
 
 
 def computer_to_move(g: Game) -> bool:
-    mode, white = get(g.ui, "mode"), decode(g.pos.text[SIDE_CELL])
+    mode, white = get(g.ui, "mode"), g.pos[SIDE_CELL]
     return mode == 4 or (mode == 1 and not white) or (mode == 2 and white)
 
 
@@ -762,7 +767,7 @@ def morphy_available() -> bool:
 
 def asks_left(g: Game) -> int:
     """How many more times the side to move may ask the chosen adviser in a limited game."""
-    return get(g.ui, left_field(decode(g.pos.text[SIDE_CELL]), ADVISERS[get(g.ui, "adviser")]))
+    return get(g.ui, left_field(g.pos[SIDE_CELL], ADVISERS[get(g.ui, "adviser")]))
 
 
 def advise(g: Game, keys: set) -> Game:
@@ -779,7 +784,7 @@ def advise(g: Game, keys: set) -> Game:
         if get(g.ui, "advice") or not limited:
             g = g.but(ui=put(g.ui, advice=not get(g.ui, "advice")), advice=None)
         elif asks_left(g) > 0:
-            field = left_field(decode(g.pos.text[SIDE_CELL]), ADVISERS[get(g.ui, "adviser")])
+            field = left_field(g.pos[SIDE_CELL], ADVISERS[get(g.ui, "adviser")])
             g = g.but(ui=put(g.ui, advice=True, **{field: asks_left(g) - 1}), advice=None)
     if not get(g.ui, "advice"):
         return g.but(advice=None) if g.advice else g
@@ -947,12 +952,12 @@ def draw(scr, g: Game):
 def position_lines(pos: Unit) -> list:
     """The position Unit, cell by cell: the board, then the typed cells."""
     board, white, castling, ep, half, full = parse(pos)
-    lines = [f"position Unit · {len(pos.text)}/125 cells"]
+    lines = [f"position Unit · {len(pos)}/125 cells"]
     for rank in range(7, -1, -1):
         lines.append(f" {rank * 8:>2}-{rank * 8 + 7:<2} {board[rank * 8:rank * 8 + 8]}")
     lines.append(f" 64 side   {'T' if white else 'F'}  (white to move)")
     lines.append(" 65 castle " + " ".join("T" if c in castling else "F" for c in "KQkq"))
-    lines.append(f" 69 e.p.   {_number(pos.text, EP_CELL, 2)}  half {half}")
+    lines.append(f" 69 e.p.   {_number(pos.cells, EP_CELL, 2)}  half {half}")
     lines.append(f" 74 move   {full}")
     lines.append(f" digest {pos.digest()[:16]}")
     return lines
