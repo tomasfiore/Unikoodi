@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from ..unit import BRANCH, Unit
-from .config import COLOURS, FINAL, LABELS, NEUTRAL, WINDOW, WINDOW_DEPTH, palette
+from .config import COLOURS, EMOTION_COLOURS, FINAL, LABELS, NEUTRAL, WINDOW, WINDOW_DEPTH, palette
 from .model import PAD, SPECIALS, load, unit_windows, word_unit
 
 
@@ -68,13 +68,17 @@ class UnitColourer:
     5-word leaf lists have five "cells", each with its "word" ("" for an empty cell), "pad"
     and colour.
 
+    A node's colour is the colour of its strongest label (EMOTION_COLOURS, as the viewer's
+    emotion list shows it), with the strongest emotion's probability as alpha; "blend" mixes
+    every label's colour by its probability; "colour_output" is the colour head's own top output.
+
     Every method takes a text or a Unit and works on its word Unit (`word_unit`).
     """
 
     def __init__(self, path: Path = FINAL):
         self.model, self.vocab, self.thresholds, self.extra = load(path)
         self.palette = palette(self.extra.get("licence_mode"))  # (name, hex) per colour output
-        self._palette_rgb = np.array([_rgb(hexcode) for _, hexcode in self.palette], np.float64)
+        self._label_rgb = np.array([_rgb(EMOTION_COLOURS[label][1]) for label in LABELS], np.float64)
 
     @property
     def layers(self) -> int:
@@ -171,19 +175,23 @@ class UnitColourer:
     def _level_nodes(self, emo: np.ndarray, col: np.ndarray, words: np.ndarray) -> list:
         """The description of every node on one level, computed for the whole level at once."""
         intensity = np.where(words > 0, emo[:, :NEUTRAL].max(1), 0.0)
+        strongest = emo.argmax(1)
         ranked = np.argsort(-col, axis=1, kind="stable")
-        blend = col @ self._palette_rgb
+        blend = (emo @ self._label_rgb) / np.maximum(emo.sum(1, keepdims=True), 1e-9)
         detected = (emo >= np.array(self.thresholds)) & (words > 0)[:, None]
         out = []
         for i in range(len(words)):
-            top, top_hex = self.palette[ranked[i, 0]]
+            label = LABELS[strongest[i]]
+            name, hexcode = EMOTION_COLOURS[label]
             out.append({
                 "words": int(words[i]),
                 "emotions": {LABELS[k]: round(float(p), 4) for k, p in enumerate(emo[i])},
                 "detected": [LABELS[k] for k in range(len(LABELS)) if detected[i, k]],
                 "intensity": round(float(intensity[i]), 4),
-                "colour": _hex(_rgb(top_hex), intensity[i]),
-                "colour_name": top,
+                "emotion": label,
+                "colour": _hex(_rgb(hexcode), intensity[i]),
+                "colour_name": name,
+                "colour_output": self.palette[ranked[i, 0]][0],
                 "blend": _hex(blend[i], intensity[i]),
                 "palette": [{"hex": self.palette[k][1], "name": self.palette[k][0],
                              "weight": round(float(col[i, k]), 4)} for k in ranked[i] if col[i, k] >= 0.02],

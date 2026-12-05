@@ -117,6 +117,20 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(all("guess" in c for c in real))
         self.assertTrue(all(c["guess"] in self.colourer.vocab.words for c in real))
 
+    def test_colour_is_the_strongest_emotions_colour(self):
+        from unikoodi.emotion.config import EMOTION_COLOURS
+        tree = self.colourer.analyse(Unit(TEXTS[2]))
+
+        def check(node):
+            strongest = max(node["emotions"], key=node["emotions"].get)
+            name, hexcode = EMOTION_COLOURS[strongest]
+            self.assertEqual((node["emotion"], node["colour_name"]), (strongest, name))
+            self.assertEqual(node["colour"][:7], hexcode.upper())
+            for k in node.get("children", []):
+                check(k)
+
+        check(tree)
+
     def test_long_unit_aggregates_children(self):
         u = Unit("joy " * 200)  # 400 words: depth 4, four windows hold words
         tree = self.colourer.analyse(u)

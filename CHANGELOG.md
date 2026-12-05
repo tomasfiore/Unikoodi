@@ -37,6 +37,12 @@ First public version.
   `unit_library/books/` one 15 625-word part at a time.
 - `examples/unit_racer.py`: a racing game whose 625 × 625 monitor is a depth-8 Unit and whose
   every process (track, input, drivers, physics, contact, race, render) maps Units to Units.
+  Races are a distance driven on the road (off-road driving does not count), not laps.
+- Unit Arcade in a web browser: `scripts/build_web.sh` builds it with pygbag into
+  `build/unit-arcade/`, a static page for any web host (async game loops, bundled fonts,
+  records in localStorage, chess thinking without threads).
+- Unit Breaker: a screen-sized, higher-resolution field, and a slate that moves to the cell
+  (mouse, wheel, and arrow keys that start at one cell and speed up).
 - `unikoodi` command line.
 - Commercially safe by default: `unikoodi.licences` records every data source's licence;
   emotion training uses only commercially usable data (GoEmotions, XED, public-domain books,

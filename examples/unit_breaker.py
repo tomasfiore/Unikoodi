@@ -21,6 +21,12 @@ counts double, the third triple, up to five times.
 
 Keys: ←/→ or A/D move the slate, space launches the ball (towards the way the slate is
 moving), P pauses, U shows the Units, Q goes back to the menu / quits.
+
+**The slate moves to the cell.** Its position is a cell coordinate, 1/125 of a game unit (one
+cell of the 3125-wide field), and every way of moving it uses that: a tap of an arrow key moves
+it one cell, and holding the key speeds it up x1.6 a frame up to full speed (about a third of
+a second); in the arcade the mouse steers it (about two cells per screen pixel) and the mouse
+wheel nudges it a single cell per notch.
 """
 from __future__ import annotations
 
@@ -52,7 +58,11 @@ SLATE, SLATE_Y = 5, SIDE - 2          # slate width and row
 RADIUS = 0.45                         # the ball, in game units; (ball_x, ball_y) is its square's corner
 MAX_COMBO = 5
 MAX_ANGLE = 1.05                      # radians from vertical at the slate's edge
-SLATE_SPEED, HOLD = 0.9, 5
+SLATE_SPEED, HOLD = 0.9, 5             # game units per frame at full speed; frames a key press lasts
+CELL = 1 / SCALE                       # one field cell: the slate's finest step
+RAMP = 1.6                             # a held key's step grows this much a frame, from one cell
+POINTER_SPEED = 1.5                    # how fast the slate follows the mouse, game units per frame
+EXACT = "exact"                        # in keys: held keys are reported every frame (the arcade)
 START_LIVES, MAX_LIVES = 3, 5
 LEVEL_BONUS, WIN_BONUS = 10, 50       # points per life left when a level / the game is cleared
 TITLE, PLAYING, PAUSED, OVER, WON = range(5)
@@ -74,6 +84,7 @@ STATE = Layout(
     ball_x="pos", ball_y="pos", vx=("signed", 1.0), vy=("signed", 1.0),
     trail_x="pos", trail_y="pos", trail2_x="pos", trail2_y="pos",
     slate="pos", hold="int", leftward="bool", aim=("signed", 2.0),
+    ramp=("count", 2), pointer="pos", follow="bool",   # a held key's speed-up; the mouse's target
     stuck="bool", lives="int", level="int", score=("count", 6), hits=("count", 2),
     flash=("count", 3), alert=("count", 2), alert_kind="int", tick="bool", new_best="bool",
     combo=("count", 2),
@@ -256,14 +267,43 @@ def computer(s: Unit, blocks: Unit | None = None) -> Unit:
     return put(s, slate=max(0.0, min(SIDE - SLATE, slate + move)))
 
 
-def player(s: Unit, left: bool, right: bool) -> Unit:
-    if left or right:
-        s = put(s, hold=HOLD, leftward=left)
+def _slide(s: Unit, to: float) -> Unit:
+    return put(s, slate=max(0.0, min(SIDE - SLATE, to)))
+
+
+def player(s: Unit, left: bool, right: bool, exact: bool = False) -> Unit:
+    """Arrow keys: the first frame moves the slate one cell, and each frame the key stays down
+    moves it RAMP times further, up to SLATE_SPEED. A terminal repeats a held key only now and
+    then, so there a press keeps the slate going for HOLD frames; with `exact` keys (reported
+    every frame they are held) it stops the frame the key comes up."""
+    if left != right:
+        same = get(s, "hold") and bool(get(s, "leftward")) == left
+        s = put(s, hold=2 if exact else HOLD, leftward=left, follow=False,
+                ramp=min(24, get(s, "ramp") + 1) if same else 0)
+    elif exact:
+        s = put(s, hold=0)
     hold = get(s, "hold")
     if not hold:
-        return s
-    step = -SLATE_SPEED if get(s, "leftward") else SLATE_SPEED
-    return put(s, slate=max(0.0, min(SIDE - SLATE, get(s, "slate") + step)), hold=hold - 1)
+        return put(s, ramp=0) if get(s, "ramp") else s
+    step = min(SLATE_SPEED, CELL * RAMP ** get(s, "ramp"))
+    if not exact and get(s, "hold") < HOLD:             # coasting on a terminal key press
+        s = put(s, ramp=min(24, get(s, "ramp") + 1))
+    return put(_slide(s, get(s, "slate") + (-step if get(s, "leftward") else step)), hold=hold - 1)
+
+
+def pointer(s: Unit, keys: set) -> Unit:
+    """The mouse: ("pointer", x) in keys aims the slate's centre at game-unit x, to the cell, and
+    the slate follows it at up to POINTER_SPEED; ("nudge", n) moves the slate n cells."""
+    for key in keys:
+        if isinstance(key, tuple) and key[0] == "pointer":
+            s = put(s, pointer=max(0.0, min(SIDE - CELL, key[1])), follow=True, hold=0, ramp=0)
+        elif isinstance(key, tuple) and key[0] == "nudge":
+            s = put(_slide(s, get(s, "slate") + key[1] * CELL), follow=False, hold=0, ramp=0)
+    if get(s, "follow"):
+        slate = get(s, "slate")
+        move = get(s, "pointer") - SLATE / 2 - slate
+        s = _slide(s, slate + max(-POINTER_SPEED, min(POINTER_SPEED, move)))
+    return s
 
 
 def finish(s: Unit, records: Unit) -> tuple:
@@ -302,7 +342,7 @@ def tick(game: tuple, keys: set):
         s = computer(s, blocks)
     else:
         left, right = pressed(keys, 260, "a"), pressed(keys, 261, "d")    # KEY_LEFT, KEY_RIGHT
-        s = player(s, left, right)
+        s = pointer(player(s, left, right, EXACT in keys), keys)
         if get(s, "stuck") and pressed(keys, " ", 259):                   # space or KEY_UP
             s = launch(s, right - left)
     s, blocks, sparks = physics(s, blocks, sparks)
@@ -410,8 +450,9 @@ def draw(scr, game: tuple):
     combo = get(s, "combo")
     if combo > 1 and not get(s, "stuck"):
         scr.put(10, x + 17, f"combo ×{combo}", "magenta", True)
-    scr.put(14, x, "←/→ A/D move  space launch", "blue")
-    scr.put(15, x, "P pause  U units  Q menu", "blue")
+    scr.put(14, x, "←/→ A/D or mouse: slate", "blue")
+    scr.put(15, x, "space or click: launch", "blue")
+    scr.put(16, x, "P pause  U units  Q menu", "blue")
     show = get(s, "show")
     if show == 1:
         lines = unit_lines(s, STATE.size, f"state Unit · {STATE.size} cells")
@@ -419,8 +460,8 @@ def draw(scr, game: tuple):
         lines = blocks_lines(blocks)
     else:
         lines = []
-    for i, line in enumerate(lines[:SIDE - 15]):
-        scr.put(17 + i, x, line, "cyan" if i == 0 else None)
+    for i, line in enumerate(lines[:SIDE - 16]):
+        scr.put(18 + i, x, line, "cyan" if i == 0 else None)
 
     record = RECORDS.get(records, "breaker_score")
     new_best = ["", "NEW RECORD!"] if get(s, "new_best") else []

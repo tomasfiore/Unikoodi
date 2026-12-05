@@ -35,7 +35,7 @@ import threading
 import time
 from pathlib import Path
 
-from unitgame import RECORDS, Layout, load_records, pressed, run, save_records
+from unitgame import RECORDS, WEB, Layout, load_records, pressed, run, save_records
 
 from unikoodi import Unit
 from unikoodi.cells import encode_v1
@@ -479,6 +479,17 @@ def score_text(score: float) -> str:
 ADVISERS = ("engine", "Morphy")
 ADVICE = 3                                    # how many moves the adviser recommends
 ADVICE_LIMITS = (4, 3.0, 0)                   # the engine adviser: depth 4, three seconds
+if WEB:   # a browser has no threads: the search runs between frames, so it is kept short
+    LEVELS = {k: (depth, min(seconds, 2.0), noise) for k, (depth, seconds, noise) in LEVELS.items()}
+    ADVICE_LIMITS = (4, 1.5, 0)
+
+
+def _background(target, *args):
+    """Run target(*args) in a thread, so the board keeps drawing; inline in a browser."""
+    if WEB:
+        target(*args)
+    else:
+        threading.Thread(target=target, args=args, daemon=True).start()
 ALLOWANCE = {"engine": 5, "Morphy": 5}        # limited advice: asks per player, game and adviser
 
 
@@ -487,7 +498,7 @@ class Adviser:
 
     def __init__(self, pos: Unit, history: tuple, who: str):
         self.pos, self.who, self.options, self.done = pos, who, [], False
-        threading.Thread(target=self._run, args=(history,), daemon=True).start()
+        _background(self._run, history)
 
     def _run(self, history):
         if self.who == "Morphy":
@@ -504,7 +515,7 @@ class Thinker:
 
     def __init__(self, pos: Unit, level: int, history: tuple):
         self.pos, self.move, self.done = pos, None, False
-        threading.Thread(target=self._run, args=(level, history), daemon=True).start()
+        _background(self._run, level, history)
 
     def _run(self, level, history):
         if level == MORPHY:

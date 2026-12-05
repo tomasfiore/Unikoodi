@@ -1,11 +1,22 @@
 """Unit Racer: a top-down race whose monitor, and every process behind it, is a Unit.
 
     pip install pygame-ce                      # or: pip install pygame
-    python examples/unit_racer.py              # race three computer drivers over five laps
+    python examples/unit_racer.py              # race three computer drivers over five lengths of road
     python examples/unit_racer.py --seed 7     # another circuit (each seed is a new track)
+    python examples/unit_racer.py --players 2 --difficulty hard     # skip the menu
 
-Arrows or WASD drive (up: throttle, down: brake and reverse), Tab toggles the autopilot,
-P pauses, U shows the process Units, Enter races again, N makes a new track, Esc quits.
+A menu first: 1 or 2 players, and how good the computer drivers are (easy, normal, hard,
+expert). Alone, arrows or WASD drive; two players drive with arrows (player 1) and WASD
+(player 2). Up is throttle, down brakes and reverses. Tab toggles player 1's autopilot,
+P pauses, U shows the process Units, Enter races again, N makes a new track, M returns to the
+menu, Esc quits.
+
+**The race is a distance on the road**, not a number of laps. Every car must drive five circuit
+lengths of road (`--lengths`), and only driving on the road counts: on tarmac, the kerbs or the
+chequered line a car's road counter follows its progress along the centre line (backwards takes
+it back), while on grass or sand it does not move at all. Cut a corner over the grass and you
+lose the road you skipped; spin off and you gain nothing until you are back. So cars finish
+after different numbers of laps, and the first to complete its road wins.
 
 **The monitor** is a depth-8 Unit: 5**8 = 390 625 cells, exactly 625 x 625 pixels, one
 character per pixel. Like a picture Unit, each path interleaves the row and column digits,
@@ -26,16 +37,18 @@ panel shows them like a process monitor, each with the Unit it made and its time
 
 A car is a Unit of typed cells: its position in fifth-pixels as five base-5 digits per axis
 (so the first four digits of y and x, interleaved, are the path of its pixel on the
-monitor), its heading as a unorm turn, its speed, lap and progress counters, and bools.
+monitor), its heading as a unorm turn, its speed, its road, lap and progress counters, and bools.
 """
 from __future__ import annotations
 
 import argparse
+import asyncio
+import functools
 import math
 import time
 
 import numpy as np
-from unitgame import GLYPHS, RECORDS, Layout, load_records, save_records, unit_lines
+from unitgame import GLYPHS, RECORDS, Layout, font_file, load_records, save_records, unit_lines
 
 from unikoodi import Unit
 from unikoodi.cells import Colour
@@ -45,7 +58,7 @@ SIDE = 5 ** LEVELS                # the monitor is 625 x 625 pixels...
 DEPTH = 2 * LEVELS                # ...a depth-8 Unit
 FPS = 30
 DT = 1 / FPS
-LAPS = 5
+LENGTHS = 5                       # the race: this many circuit lengths of road
 CARS = 4
 POINTS = 625                      # points on the centre line (four base-5 digits of progress)
 HALF = 22                         # half the road's width, in pixels
@@ -93,7 +106,24 @@ COLOURS = {
 }
 PALETTE_CHARS = "".join(COLOURS)
 PALETTE = Unit.from_values([Colour(*rgb) for rgb in COLOURS.values()])
-CAR_NAMES = ("you", "Blue", "Amber", "Violet")
+DRIVERS = ("Red", "Blue", "Amber", "Violet")   # the cars' colours, car 1 to car 4
+
+# How good the computer drivers are: their engines (a share of full power, the strongest car
+# first) and their skill, how late they brake for corners (0-1).
+DIFFICULTIES = {
+    "easy": ((0.80, 0.77, 0.74), 0.0),
+    "normal": ((0.92, 0.89, 0.86), 0.35),
+    "hard": ((0.97, 0.95, 0.93), 0.7),
+    "expert": ((1.0, 0.99, 0.98), 1.0),
+}
+LEVELS = list(DIFFICULTIES)
+HUMAN_POWER = 0.94                               # an expert's engine is a little stronger than yours
+
+
+def car_names(players: int) -> tuple:
+    """What the panel calls each car: you (or P1 and P2), then the computer cars by colour."""
+    humans = ("you",) if players == 1 else ("P1", "P2")
+    return humans + DRIVERS[len(humans):]
 
 
 def palette_lut(palette: Unit = PALETTE) -> np.ndarray:
@@ -114,6 +144,15 @@ def monitor_picture(monitor: Unit, lut: np.ndarray) -> np.ndarray:
     return lut[monitor_codes(monitor)[PIXEL_ORDER]]
 
 
+COLUMN_ORDER = np.ascontiguousarray(PIXEL_ORDER.T)   # (x, y) -> monitor Unit order
+
+
+def monitor_columns(monitor: Unit) -> np.ndarray:
+    """The monitor's character codes indexed (x, y), as pygame's surfaces are: drawn as an 8-bit
+    picture whose palette is the palette Unit, the codes go to the screen as they are."""
+    return monitor_codes(monitor)[COLUMN_ORDER]
+
+
 # ---------------------------------------------------------------------------
 # State Units
 # ---------------------------------------------------------------------------
@@ -124,16 +163,19 @@ CAR = Layout(
     speed=("signed", 1.0),                        # a share of top speed, reversing below 0
     power="unorm",                                # engine: 1 for you, a little less for the others
     lap=("count", 2), progress=("count", 4),      # laps done; nearest centre-line point
+    road=("count", 6),                            # centre-line points driven on the road
     armed="bool",                                 # past half distance this lap
     lap_start=("count", 7), best=("count", 5),    # in frames
     finished="bool", finish=("count", 7),
+    skill="unorm",                                # a computer driver's cornering (0-1)
 )
 CONTROLS = Layout(up="bool", down="bool", left="bool", right="bool")
 RACE = Layout(
     phase="int",                                  # 0 countdown, 1 racing, 2 you finished, 3 all done
     countdown=("count", 3), clock=("count", 7),   # frames
-    laps="int",
+    goal=("count", 6),                            # the road to drive, in centre-line points
     first="int", second="int", third="int", fourth="int",   # car numbers 1-4 by place
+    players="int", level="int",                   # human drivers (1-2); difficulty (LEVELS)
 )
 PLACES = ("first", "second", "third", "fourth")
 
@@ -231,6 +273,7 @@ def _circuit(rng) -> np.ndarray:
             return line
 
 
+@functools.lru_cache(maxsize=8)     # Units are immutable: a seed's circuit is built once
 def track_process(seed: int) -> tuple:
     """A new circuit: the track Unit (one surface character per pixel) and its centre line Unit
     (x, y in fifth-pixels for each of POINTS points)."""
@@ -284,19 +327,26 @@ def track_process(seed: int) -> tuple:
     return track, Unit.from_values([round(v * 5) for v in line.ravel()])
 
 
-def grid_cars(line: Unit) -> list:
-    """Car Units on the grid behind the line: you at the back, the strongest car in front."""
+def grid_cars(line: Unit, players: int = 1, difficulty: str = "normal") -> list:
+    """Car Units on the grid behind the line: the strongest computer car in front, the human
+    drivers at the back. Car 1 (and car 2 with two players) is driven by people."""
+    engines, skill = DIFFICULTIES[difficulty]
     points = line_points(line)
-    cars = []
-    for n in range(CARS):
+    slots = []
+    for n in range(CARS):                           # grid slot 0 is the front
         i = (POINTS - 7 - 6 * n) % POINTS
         ahead = points[(i + 2) % POINTS] - points[i - 2]
-        angle = math.atan2(ahead[1], ahead[0])
         normal = np.array([-ahead[1], ahead[0]]) / np.hypot(*ahead)
         x, y = points[i] + normal * (8 if n % 2 else -8)
-        power = 1.0 if n == CARS - 1 else (0.96, 0.92, 0.89)[n]
-        cars.append(set_car(CAR.new(), x=x, y=y, angle=angle, progress=i, power=power))
-    return cars[::-1]                              # car 1 (you) first
+        slots.append((x, y, math.atan2(ahead[1], ahead[0]), i))
+    cars = []
+    for car in range(CARS):                         # car 1 at the back
+        x, y, angle, i = slots[CARS - 1 - car]
+        human = car < players
+        power = HUMAN_POWER if human else engines[CARS - 1 - car]
+        cars.append(set_car(CAR.new(), x=x, y=y, angle=angle, progress=i, power=power,
+                            skill=0.0 if human else skill))
+    return cars
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +354,7 @@ def grid_cars(line: Unit) -> list:
 # ---------------------------------------------------------------------------
 
 def input_process(held: set) -> Unit:
-    """Held keys ("up", "down", "left", "right") as a controls Unit."""
+    """One driver's held keys ("up", "down", "left", "right") as a controls Unit."""
     return CONTROLS.new(**{k: k in held for k in ("up", "down", "left", "right")})
 
 
@@ -338,7 +388,8 @@ def driver_process(car: Unit, line: Unit, cars: list = (), track: Unit | None = 
     a, b, d = (points[(c["progress"] + look + k) % POINTS] for k in (0, 18, 36))
     bend = abs((math.atan2(d[1] - b[1], d[0] - b[0]) - math.atan2(b[1] - a[1], b[0] - a[0]) + math.pi)
                % (2 * math.pi) - math.pi)
-    corner = VMAX * c["power"] * max(0.42, 1 - 1.15 * bend)
+    skill = c["skill"]                              # better drivers brake later and less
+    corner = VMAX * c["power"] * max(0.42 + 0.1 * skill, 1 - (1.15 - 0.4 * skill) * bend)
     return CONTROLS.new(up=v < corner, down=v > corner + 25,
                         left=diff < -0.06, right=diff > 0.06)
 
@@ -350,6 +401,9 @@ def driver_process(car: Unit, line: Unit, cars: list = (), track: Unit | None = 
 GRIP = {"r": 1.0, "l": 1.0, "f": 1.0, "c": 1.0, "k": 0.92, "w": 0.92, "g": 0.42, "h": 0.42, "s": 0.26}
 
 
+ROAD = set("rlfckw")                              # tarmac, its line, the chequers, kerbs
+
+
 def _progress(points: np.ndarray, x: float, y: float, last: int) -> int:
     window = (last + np.arange(-10, 31)) % POINTS
     d = np.hypot(points[window, 0] - x, points[window, 1] - y)
@@ -357,7 +411,8 @@ def _progress(points: np.ndarray, x: float, y: float, last: int) -> int:
 
 
 def physics_process(car: Unit, controls: Unit, track: Unit, line: Unit, race: Unit) -> Unit:
-    """One frame of driving: throttle, brakes, steering, surface grip, trees, laps."""
+    """One frame of driving: throttle, brakes, steering, surface grip, trees, the road driven
+    (only on the road: grass and sand do not count) and laps."""
     c, k, r = car_values(car), CONTROLS.read(controls), RACE.read(race)
     if r["phase"] == 0:                            # on the grid until the lights go out
         return car
@@ -385,6 +440,9 @@ def physics_process(car: Unit, controls: Unit, track: Unit, line: Unit, race: Un
         v = -0.3 * v
     points = line_points(line)
     progress = _progress(points, x, y, c["progress"])
+    road = c["road"]
+    if surface(track, x, y) in ROAD:              # along the centre line, on the road only
+        road = max(0, road + (progress - c["progress"] + POINTS // 2) % POINTS - POINTS // 2)
     lap, armed, lap_start, best = c["lap"], c["armed"], c["lap_start"], c["best"]
     if abs(progress - POINTS // 2) < 30 and progress > c["progress"]:
         armed = True
@@ -393,8 +451,8 @@ def physics_process(car: Unit, controls: Unit, track: Unit, line: Unit, race: Un
         lap_time = r["clock"] - lap_start
         best = min(best, lap_time) if best else lap_time
         lap_start = r["clock"]
-    return set_car(car, x=x, y=y, angle=angle, speed=v / VMAX, progress=progress, lap=lap,
-                   armed=armed, lap_start=lap_start, best=min(best, 5 ** 5 - 1))
+    return set_car(car, x=x, y=y, angle=angle, speed=v / VMAX, progress=progress, road=road,
+                   lap=lap, armed=armed, lap_start=lap_start, best=min(best, 5 ** 5 - 1))
 
 
 # ---------------------------------------------------------------------------
@@ -427,12 +485,12 @@ def contact_process(cars: list) -> list:
 # ---------------------------------------------------------------------------
 
 def distance(car: Unit) -> float:
-    """How far a car has come, in centre-line points (behind the line at the start is negative)."""
+    """How far a car has come: the road it has driven, in centre-line points (finished cars
+    first, by their time)."""
     c = CAR.read(car)
     if c["finished"]:
         return 1e9 - c["finish"]
-    behind = not c["armed"] and c["progress"] > POINTS // 2
-    return c["lap"] * POINTS + c["progress"] - (POINTS if behind else 0)
+    return c["road"]
 
 
 def race_process(race: Unit, cars: list) -> tuple:
@@ -447,13 +505,15 @@ def race_process(race: Unit, cars: list) -> tuple:
     out = []
     for car in cars:
         c = CAR.read(car)
-        if not c["finished"] and c["lap"] >= r["laps"]:
+        if not c["finished"] and c["road"] >= r["goal"]:
             car = CAR.set(car, finished=True, finish=clock)
         out.append(car)
     done = [CAR.get(c, "finished") for c in out]
-    if phase == 1 and done[0]:
+    humans = max(1, r["players"])
+    if phase == 1 and all(done[:humans]):           # every person has finished
         phase = 2
-    if phase >= 1 and (all(done) or (phase == 2 and clock - CAR.get(out[0], "finish") > 20 * FPS)):
+    last_human = max(CAR.get(c, "finish") for c in out[:humans])
+    if phase >= 1 and (all(done) or (phase == 2 and clock - last_human > 20 * FPS)):
         phase = 3
     order = sorted(range(len(out)), key=lambda n: -distance(out[n]))
     race = RACE.set(race, phase=phase, countdown=max(0, countdown), clock=clock,
@@ -461,8 +521,9 @@ def race_process(race: Unit, cars: list) -> tuple:
     return race, out
 
 
-def new_race(laps: int = LAPS) -> Unit:
-    return RACE.new(phase=0, countdown=3 * FPS + 20, laps=laps, first=1, second=2, third=3, fourth=4)
+def new_race(lengths: int = LENGTHS, players: int = 1, difficulty: str = "normal") -> Unit:
+    return RACE.new(phase=0, countdown=3 * FPS + 20, goal=lengths * POINTS, first=1, second=2, third=3, fourth=4,
+                    players=players, level=LEVELS.index(difficulty))
 
 
 # ---------------------------------------------------------------------------
@@ -518,16 +579,18 @@ def render_process(track: Unit, cars: list, race: Unit) -> Unit:
 class Racer:
     """The game: Units for the track, the cars, their controls, the race and the monitor."""
 
-    def __init__(self, seed: int = 1, laps: int = LAPS):
-        self.seed, self.laps = seed, laps
+    def __init__(self, seed: int = 1, lengths: int = LENGTHS, players: int = 1, difficulty: str = "normal"):
+        if players not in (1, 2) or difficulty not in DIFFICULTIES:
+            raise ValueError("players is 1 or 2; difficulty one of " + ", ".join(LEVELS))
+        self.seed, self.lengths, self.players, self.difficulty = seed, lengths, players, difficulty
         self.stats: dict = {}
         self.track, self.line = self._run("track", track_process, seed)
         self.restart()
 
     def restart(self):
-        self.cars = grid_cars(self.line)
+        self.cars = grid_cars(self.line, self.players, self.difficulty)
         self.controls = [CONTROLS.new() for _ in self.cars]
-        self.race = new_race(self.laps)
+        self.race = new_race(self.lengths, self.players, self.difficulty)
         self.monitor = render_process(self.track, self.cars, self.race)
         self.recorded = False
 
@@ -551,14 +614,14 @@ class Racer:
                 st["ms"] = st["ms"] * 0.9 + st["frame_ms"] * 0.1
                 st["per_frame"], st["frame_ms"], st["calls"] = st["calls"], 0.0, 0
 
-    def step(self, held: set, autopilot: bool = False):
-        """One frame: every process once."""
-        you = self._run("input", input_process, held)
-        drivers = [self._run("driver", driver_process, car, self.line, self.cars, self.track)
-                   for car in self.cars[1:]]
+    def step(self, held: set, autopilot: bool = False, held2: set = frozenset()):
+        """One frame: every process once. `held` are player 1's keys, `held2` player 2's."""
+        people = [self._run("input", input_process, keys) for keys in (held, held2)[:self.players]]
         if autopilot:
-            you = driver_process(self.cars[0], self.line, self.cars, self.track)
-        self.controls = [you] + drivers
+            people[0] = driver_process(self.cars[0], self.line, self.cars, self.track)
+        drivers = [self._run("driver", driver_process, car, self.line, self.cars, self.track)
+                   for car in self.cars[self.players:]]
+        self.controls = people + drivers
         self.cars = [self._run("physics", physics_process, car, k, self.track, self.line, self.race)
                      for car, k in zip(self.cars, self.controls)]
         self.cars = self._run("contact", contact_process, self.cars)
@@ -571,9 +634,14 @@ class Racer:
         r = RACE.read(self.race)
         return next(i + 1 for i, p in enumerate(PLACES) if r[p] == n)
 
+    @property
+    def names(self) -> tuple:
+        return car_names(self.players)
+
     def record(self, records: Unit) -> Unit:
-        """Once you finish: your best race time and wins in the arcade records Unit."""
-        if self.recorded or not CAR.get(self.cars[0], "finished"):
+        """Once you finish a race of your own: your best time and wins in the arcade records Unit
+        (two-player races are not records)."""
+        if self.recorded or self.players != 1 or not CAR.get(self.cars[0], "finished"):
             return records
         self.recorded = True
         finish = CAR.get(self.cars[0], "finish")
@@ -583,6 +651,11 @@ class Racer:
             records = RECORDS.set(records, racer_wins=RECORDS.get(records, "racer_wins") + 1)
         save_records(records)
         return records
+
+
+def road_share(c: dict, r: dict) -> float:
+    """How much of the race's road a car has driven, 0-1."""
+    return 1.0 if c["finished"] else min(1.0, c["road"] / max(1, r["goal"]))
 
 
 def clock_text(frames: int) -> str:
@@ -596,7 +669,8 @@ def clock_text(frames: int) -> str:
 
 MARGIN, PANEL = 20, 300                   # PANEL: the side panel's width in a window of our own
 BACKGROUND, INK, DIM = (10, 13, 22), (214, 220, 234), (120, 130, 152)
-HELD = {"up": ("K_UP", "K_w"), "down": ("K_DOWN", "K_s"), "left": ("K_LEFT", "K_a"), "right": ("K_RIGHT", "K_d")}
+ARROWS = {"up": "K_UP", "down": "K_DOWN", "left": "K_LEFT", "right": "K_RIGHT"}
+WASD = {"up": "K_w", "down": "K_s", "left": "K_a", "right": "K_d"}
 ORDINAL = {1: "1st", 2: "2nd", 3: "3rd", 4: "4th"}
 
 
@@ -610,46 +684,67 @@ class Window:
             surface = pygame.display.set_mode((SIDE + 3 * MARGIN + PANEL, SIDE + 2 * MARGIN))
             pygame.display.set_caption("Unit Racer")
         self.surface = surface
-        self.panel = surface.get_width() - SIDE - 3 * MARGIN
-        path = pygame.font.match_font("dejavusansmono") or pygame.font.match_font("monospace")
+        width, height = surface.get_size()          # a large window shows the monitor 2x, 3x...
+        self.zoom = max(1, min((height - 2 * MARGIN) // SIDE, (width - 3 * MARGIN - PANEL) // SIDE))
+        self.view = SIDE * self.zoom
+        self.panel = width - self.view - 3 * MARGIN
+        path = font_file("dejavusansmono", "monospace")
         self.font, self.small = pygame.font.Font(path, 17), pygame.font.Font(path, 13)
         self.big = pygame.font.Font(path, 30)
         self.big.set_bold(True)
         self.lut = palette_lut()
+        self.palette = [tuple(int(v) for v in rgb) for rgb in self.lut]
+        self.rendered = {}
         self.units = False
         self.records = load_records()
 
     def text(self, x, y, s, font=None, colour=INK):
-        self.surface.blit((font or self.font).render(s, True, colour), (x, y))
+        key = (s, id(font or self.font), colour)            # most of the panel repeats frame to frame
+        if key not in self.rendered:
+            if len(self.rendered) > 2000:
+                self.rendered.clear()
+            self.rendered[key] = (font or self.font).render(s, True, colour)
+        self.surface.blit(self.rendered[key], (x, y))
 
     def draw(self, autopilot: bool, paused: bool):
         pg, g, s = self.pg, self.game, self.surface
         s.fill(BACKGROUND)
-        picture = pg.surfarray.make_surface(monitor_picture(g.monitor, self.lut).swapaxes(0, 1))
+        picture = pg.surfarray.make_surface(monitor_columns(g.monitor))
+        picture.set_palette(self.palette)
+        if self.zoom > 1:                           # every monitor cell as zoom x zoom pixels
+            picture = pg.transform.scale(picture, (self.view, self.view))
         s.blit(picture, (MARGIN, MARGIN))
-        pg.draw.rect(s, (60, 72, 104), (MARGIN - 3, MARGIN - 3, SIDE + 6, SIDE + 6), 2, border_radius=6)
-        x0, y = SIDE + 2 * MARGIN, MARGIN
-        you, r = car_values(g.cars[0]), RACE.read(g.race)
+        pg.draw.rect(s, (60, 72, 104), (MARGIN - 3, MARGIN - 3, self.view + 6, self.view + 6), 2, border_radius=6)
+        x0, y = self.view + 2 * MARGIN, MARGIN
+        r = RACE.read(g.race)
         self.text(x0, y, "UNIT RACER", self.big, COLOURS["3"])
-        y += 42
-        self.text(x0, y, f"lap {min(you['lap'] + 1, r['laps'])}/{r['laps']}   {ORDINAL[g.place()]} of {CARS}")
-        y += 24
-        self.text(x0, y, f"time  {clock_text(r['clock'])}")
-        y += 22
-        self.text(x0, y, f"best  {clock_text(you['best']) if you['best'] else '-'}")
-        y += 26
-        bar = int((self.panel - 10) * min(1, abs(you["speed"])))
-        pg.draw.rect(s, (40, 48, 70), (x0, y, self.panel - 10, 10), border_radius=4)
-        pg.draw.rect(s, COLOURS["1"], (x0, y, bar, 10), border_radius=4)
-        self.text(x0, y + 14, f"{abs(you['speed']) * VMAX:5.0f} px/s{'  autopilot' if autopilot else ''}",
-                  self.small, DIM)
         y += 40
+        self.text(x0, y, f"time {clock_text(r['clock'])} · {LEVELS[r['level']]} drivers", self.small, DIM)
+        y += 22
+        for n in range(g.players):                  # each person: road, place, laps, speed
+            you = car_values(g.cars[n])
+            name = g.names[n]
+            self.text(x0, y, f"{name}  road {road_share(you, r):4.0%}  {ORDINAL[g.place(n + 1)]}  "
+                             f"laps {you['lap']}",
+                      self.font if g.players == 1 else self.small, INK)
+            y += 22 if g.players == 1 else 18
+            width = min(self.panel - 10, 420)       # the road driven, and the speed under it
+            pg.draw.rect(s, (40, 48, 70), (x0, y, width, 8), border_radius=4)
+            pg.draw.rect(s, COLOURS[str(n + 1)], (x0, y, int(width * road_share(you, r)), 8), border_radius=4)
+            on_road = surface(g.track, you["x"], you["y"]) in ROAD
+            where = "" if on_road or you["finished"] else "  off road: not counting"
+            auto = "  autopilot" if autopilot and n == 0 else ""
+            best = f"  best lap {clock_text(you['best'])}" if you["best"] else ""
+            self.text(x0, y + 11, f"{abs(you['speed']) * VMAX:4.0f} px/s{auto}{where or best}", self.small,
+                      COLOURS["k"] if where else DIM)
+            y += 32
+        y += 4
         for place in PLACES:
             n = r[place]
             c = car_values(g.cars[n - 1])
             pg.draw.rect(s, COLOURS[str(n)], (x0, y + 4, 12, 12), border_radius=3)
-            done = clock_text(c["finish"]) if c["finished"] else f"lap {min(c['lap'] + 1, r['laps'])}"
-            self.text(x0 + 20, y, f"{ORDINAL[PLACES.index(place) + 1]} {CAR_NAMES[n - 1]:<7}{done:>9}",
+            done = clock_text(c["finish"]) if c["finished"] else f"{road_share(c, r):.0%} L{c['lap']}"
+            self.text(x0 + 20, y, f"{ORDINAL[PLACES.index(place) + 1]} {g.names[n - 1]:<7}{done:>9}",
                       self.small)
             y += 19
         y += 12
@@ -657,9 +752,10 @@ class Window:
             self._units(x0, y)
         else:
             self._processes(x0, y)
-        help_y = SIDE + MARGIN - 52
-        self.text(x0, help_y, "arrows/WASD drive · Tab autopilot", self.small, DIM)
-        self.text(x0, help_y + 17, "P pause · U Units · N new track", self.small, DIM)
+        help_y = self.view + MARGIN - 52
+        drive = "P1 arrows · P2 WASD" if g.players == 2 else "arrows/WASD drive · Tab autopilot"
+        self.text(x0, help_y, drive, self.small, DIM)
+        self.text(x0, help_y + 17, "P pause · U Units · N track · M menu", self.small, DIM)
         self.text(x0, help_y + 34, "Enter race again · Esc leaves", self.small, DIM)
         if paused:
             self._banner(["PAUSED", "P to go on"])
@@ -689,7 +785,7 @@ class Window:
 
     def _banner(self, lines):
         box = self.pg.Rect(0, 0, 360, 40 + 30 * len(lines))
-        box.center = (MARGIN + SIDE // 2, MARGIN + SIDE // 2)
+        box.center = (MARGIN + self.view // 2, MARGIN + self.view // 2)
         layer = self.pg.Surface(box.size, self.pg.SRCALPHA)
         layer.fill((8, 11, 20, 225))
         self.surface.blit(layer, box.topleft)
@@ -701,67 +797,126 @@ class Window:
 
     def _results(self, r):
         g = self.game
-        lines = [f"you finished {ORDINAL[g.place()]}" if CAR.get(g.cars[0], "finished") else "race over"]
+        if g.players == 1:
+            head = f"you finished {ORDINAL[g.place()]}" if CAR.get(g.cars[0], "finished") else "race over"
+        else:
+            winner = min((1, 2), key=g.place)
+            head = f"{g.names[winner - 1]} beats {g.names[2 - winner]}"
+        lines = [head]
         for i, place in enumerate(PLACES):
             c = car_values(g.cars[r[place] - 1])
-            lines.append(f"{i + 1}. {CAR_NAMES[r[place] - 1]:<7} {clock_text(c['finish']) if c['finished'] else '…'}")
-        best = RECORDS.get(self.records, "racer_best")
-        lines.append(f"record {clock_text(best) if best else '-'} · wins {RECORDS.get(self.records, 'racer_wins')}")
-        lines.append("Enter again · N new track")
+            done = f"{clock_text(c['finish'])}  {c['lap']} laps" if c["finished"] else f"{road_share(c, r):.0%}"
+            lines.append(f"{i + 1}. {g.names[r[place] - 1]:<7} {done}")
+        if g.players == 1:
+            best = RECORDS.get(self.records, "racer_best")
+            lines.append(f"record {clock_text(best) if best else '-'} · wins {RECORDS.get(self.records, 'racer_wins')}")
+        lines.append("Enter again · N new track · M menu")
         self._banner(lines)
 
+    def menu(self, players: int, difficulty: str):
+        """The start menu over the monitor: players and the computer drivers' difficulty."""
+        engines, skill = DIFFICULTIES[difficulty]
+        self.draw(False, False)
+        self._banner([
+            "UNIT RACER",
+            f"players: {players}   (1 / 2)",
+            f"drivers: ◀ {difficulty} ▶   (← / →)",
+            f"engines {engines[0]:.0%} · cornering {skill:.0%}",
+            "P1 arrows · P2 WASD" if players == 2 else "arrows or WASD drive",
+            "Enter: race",
+        ])
 
-def play(pygame, surface=None, seed: int = 1, laps: int = LAPS, frames: int | None = None,
-         autopilot: bool = False) -> bool:
+
+async def play(pygame, surface=None, seed: int = 1, lengths: int = LENGTHS, frames: int | None = None,
+         autopilot: bool = False, players: int | None = None, difficulty: str = "normal") -> bool:
     """Race until Esc (True) or until the window is closed (False). With `surface`, draw into
-    that window (the arcade's); `frames` stops after that many frames (screenshots, tests)."""
-    game = Racer(seed, laps)
+    that window (the arcade's); `frames` stops after that many frames (screenshots, tests).
+    Without `players`, a menu first asks for the players and the difficulty."""
+    menu = players is None
+    players = players or 1
+    game = Racer(seed, lengths, players, difficulty)
     win = Window(pygame, game, surface)
     clock = pygame.time.Clock()
-    keys = {name: [getattr(pygame, k) for k in ks] for name, ks in HELD.items()}
+    keys1 = {name: [getattr(pygame, k)] for name, k in ARROWS.items()}
+    keys2 = {name: [getattr(pygame, k)] for name, k in WASD.items()}
     paused, frame = False, 0
+
+    def new(seed_=None):
+        nonlocal game
+        win.game = game = Racer(game.seed if seed_ is None else seed_, lengths, players, difficulty)
+
     while frames is None or frame < frames:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return False
-            if event.type == pygame.KEYDOWN:
-                if event.key in (pygame.K_ESCAPE, pygame.K_q):
-                    return True
-                if event.key == pygame.K_p:
-                    paused = not paused
-                elif event.key == pygame.K_u:
-                    win.units = not win.units
-                elif event.key == pygame.K_TAB:
-                    autopilot = not autopilot
+            if event.type != pygame.KEYDOWN:
+                continue
+            if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                return True
+            if menu:                                   # choosing players and difficulty
+                if event.key in (pygame.K_1, pygame.K_KP1, pygame.K_2, pygame.K_KP2):
+                    players = 2 if event.key in (pygame.K_2, pygame.K_KP2) else 1
+                    new()
+                elif event.key in (pygame.K_LEFT, pygame.K_RIGHT):
+                    step = 1 if event.key == pygame.K_RIGHT else -1
+                    difficulty = LEVELS[(LEVELS.index(difficulty) + step) % len(LEVELS)]
+                    new()
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                    game.restart()
-                elif event.key == pygame.K_n:
-                    win.game = game = Racer(game.seed + 1, game.laps)
-        pressed = pygame.key.get_pressed()
-        held = {name for name, ks in keys.items() if any(pressed[k] for k in ks)}
-        if not paused:
-            game.step(held, autopilot)
-            win.records = game.record(win.records)
-        win.draw(autopilot, paused)
+                    menu = False
+                    new()
+                continue
+            if event.key == pygame.K_p:
+                paused = not paused
+            elif event.key == pygame.K_u:
+                win.units = not win.units
+            elif event.key == pygame.K_TAB:
+                autopilot = not autopilot
+            elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                game.restart()
+            elif event.key == pygame.K_n:
+                new(game.seed + 1)
+            elif event.key == pygame.K_m:
+                menu, paused = True, False
+        if menu:
+            win.menu(players, difficulty)
+        else:
+            pressed = pygame.key.get_pressed()
+            held1 = {name for name, ks in keys1.items() if any(pressed[k] for k in ks)}
+            held2 = {name for name, ks in keys2.items() if any(pressed[k] for k in ks)}
+            if players == 1:                           # alone, both sets of keys drive
+                held1, held2 = held1 | held2, set()
+            if not paused:
+                game.step(held1, autopilot, held2)
+                win.records = game.record(win.records)
+            win.draw(autopilot, paused)
         pygame.display.flip()
         frame += 1
         clock.tick(FPS)
+        await asyncio.sleep(0)                         # a browser draws between frames
     return True
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--seed", type=int, default=1, help="which circuit")
-    p.add_argument("--laps", type=int, default=LAPS, choices=range(1, 6))
+    p.add_argument("--lengths", type=int, default=LENGTHS, choices=range(1, 6),
+                   help="the race: circuit lengths of road to drive (off-road driving does not count)")
+    p.add_argument("--players", type=int, choices=(1, 2), help="skip the menu: 1 or 2 players")
+    p.add_argument("--difficulty", choices=LEVELS, default="normal", help="the computer drivers")
     p.add_argument("--screenshot", help="drive a few seconds on autopilot and save a picture (testing)")
+    p.add_argument("--menu-shot", help="save a picture of the menu (testing)")
     args = p.parse_args(argv)
     import pygame
     pygame.init()
-    if args.screenshot:
-        play(pygame, None, args.seed, args.laps, frames=7 * FPS, autopilot=True)
+    if args.menu_shot:
+        asyncio.run(play(pygame, None, args.seed, args.lengths, frames=3, difficulty=args.difficulty))
+        pygame.image.save(pygame.display.get_surface(), args.menu_shot)
+    elif args.screenshot:
+        asyncio.run(play(pygame, None, args.seed, args.lengths, frames=7 * FPS, autopilot=True,
+                         players=args.players or 1, difficulty=args.difficulty))
         pygame.image.save(pygame.display.get_surface(), args.screenshot)
     else:
-        play(pygame, None, args.seed, args.laps)
+        asyncio.run(play(pygame, None, args.seed, args.lengths, players=args.players, difficulty=args.difficulty))
     pygame.quit()
 
 

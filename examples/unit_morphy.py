@@ -466,7 +466,7 @@ class MorphyEngine:
 def engine() -> MorphyEngine:
     if not MODEL.exists():
         raise FileNotFoundError(f"{MODEL} is missing: run python examples/unit_morphy.py build")
-    return MorphyEngine()
+    return MorphyEngine(seconds=2.0 if sys.platform == "emscripten" else 5.0)   # a browser: no threads
 
 
 def unit_library() -> Path:

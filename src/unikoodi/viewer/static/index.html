@@ -153,7 +153,7 @@
         <label class="chk"><input type="checkbox" id="showGuess" checked> guesses</label>
       </div>
       <div class="legend" style="margin-top:.4rem">
-        <span>Tile colour = node's dominant colour, opacity = emotional intensity.</span>
+        <span>Colour = the colour of the node's strongest emotion, as in the Emotions list; opacity = its intensity.</span>
         <span>Focus = how much the model's pooling attends to a word.</span>
         <span>Guess = the word the model predicts when its 5-word leaf list is hidden.</span>
       </div>
@@ -328,10 +328,10 @@ function prepare(d) {
     focus: scale(d.focus),
     guesses: d.guesses || new Array(n),
     eager: !!d.guesses,
-    paletteRgb: d.palette.map(([, hex]) => rgba(hex).slice(0, 3)),
     cache: new Map(),
   };
   R.emotion = emotionMeta(d);
+  R.labelRgb = d.labels.map(label => rgba(R.emotion[label].hex).slice(0, 3));
   return R;
 }
 
@@ -346,21 +346,21 @@ function emotionMeta(d) {
 const L_LAST = () => S.R.depth - 1;              // the level of the 5-cell leaf lists
 const indexOf = path => path.reduce((a, p) => a * BRANCH + p, 0);
 
-// One level's colours at one layer, for every node at once (cached): the dominant colour
-// with the strongest emotion as its alpha, as the model's analysis defines them.
+// One level's colours at one layer, for every node at once (cached). A node is shown in the
+// colour of its strongest label (as the Emotions list shows that label), with the strongest
+// emotion's probability as its opacity: calm text is faint, neutral text grey.
 function levelInfo(k, L) {
   const key = `${k}:${L}`, R = S.R;
   if (R.cache.has(key)) return R.cache.get(key);
-  const emo = R.layers[k].emo[L], col = R.layers[k].col[L], words = R.words[L];
-  const count = words.length, C = R.palette.length;
+  const emo = R.layers[k].emo[L], words = R.words[L], labels = R.labels.length;
+  const count = words.length;
   const intensity = new Float32Array(count), top = new Uint8Array(count), colour = new Array(count);
   for (let i = 0; i < count; i++) {
-    let m = 0;
-    if (words[i]) for (let e = 0; e < NEUTRAL; e++) m = Math.max(m, emo[i * 9 + e]);
-    let best = 0;
-    for (let c = 1; c < C; c++) if (col[i * C + c] > col[i * C + best]) best = c;
+    let m = 0, best = 0;
+    if (words[i]) for (let e = 0; e < NEUTRAL; e++) m = Math.max(m, emo[i * labels + e]);
+    for (let e = 1; e < labels; e++) if (emo[i * labels + e] > emo[i * labels + best]) best = e;
     intensity[i] = m; top[i] = best;
-    colour[i] = hexOf(R.paletteRgb[best], m);
+    colour[i] = hexOf(R.labelRgb[best], m);
   }
   const info = { intensity, top, colour };
   R.cache.set(key, info);
@@ -377,13 +377,16 @@ function nodeAt(path, k = S.layer) {
   const col = R.layers[k].col[L].subarray(i * C, i * C + C);
   const info = levelInfo(k, L);
   const words = R.words[L][i];
-  const blend = [0, 1, 2].map(ch => col.reduce((a, w, c) => a + w * R.paletteRgb[c][ch], 0));
+  // the blend: every label's colour mixed by its probability
+  const total = emo.reduce((a, p) => a + p, 0) || 1;
+  const blend = [0, 1, 2].map(ch => emo.reduce((a, p, e) => a + p * R.labelRgb[e][ch], 0) / total);
   return {
     path, level: L, index: i, start, size, words, emo, col,
     leafList: L === L_LAST(),
     intensity: info.intensity[i],
     colour: info.colour[i],
-    colourName: R.palette[info.top[i]][0],
+    emotion: R.labels[info.top[i]],
+    colourName: R.emotion[R.labels[info.top[i]]].name,
     blend: hexOf(blend, info.intensity[i]),
     detected: words ? R.labels.filter((_, e) => emo[e] >= R.thresholds[e]) : [],
     text: () => R.cells.slice(start, start + size).filter(c => c !== null).join(''),
@@ -419,15 +422,10 @@ function renderCrumbs() {
     h('span', { class: 'muted', style: { marginLeft: '.6rem' } }, `level ${S.R.depth - S.path.length} of ${S.R.depth}`));
 }
 
-function topEmotion(node) {
-  let best = -1;
-  for (let e = 0; e < NEUTRAL; e++) if (best < 0 || node.emo[e] > node.emo[best]) best = e;
-  return [S.R.labels[best], node.emo[best]];
-}
 
 function nodeTile(child, index) {
   const empty = !child.words, ink = inkFor(child.colour), text = child.text();
-  const [label, p] = topEmotion(child);
+  const label = child.emotion, p = child.emo[S.R.labels.indexOf(label)];
   return h('button', { class: `tile${empty ? ' empty' : ''}`, title: empty ? '' : `enter ${index}`,
     onclick: () => { if (!empty) go([...S.path, index]); } },
     h('div', { class: 'fill', style: { background: empty ? 'transparent' : child.colour } }),
@@ -508,16 +506,17 @@ function renderDetails() {
   const node = nodeAt(S.path);
   $('swatch').style.background = node.colour;
   $('hex').textContent = node.colour;
-  $('cname').textContent = node.colourName;
+  $('cname').textContent = `${node.emotion} · ${node.colourName}`;
   $('intensity').textContent = node.intensity.toFixed(2);
   $('blend').textContent = node.blend;
   $('blendChip').style.background = node.blend;
   $('detected').textContent = node.detected.length ? node.detected.join(', ') : 'none';
   $('nodeText').textContent = readable(node.text() || '(padding only)');
   $('emoBars').replaceChildren(...emotionBars(node));
-  $('emoNote').textContent = S.R.licence_mode === 'commercial'
-    ? 'Bar: probability, solid when detected. Thin line: the weight of the emotion\'s colour.'
-    : 'Bar: probability, solid when detected. This model\'s colour outputs are the NRC lexicon\'s colours, not emotions.';
+  $('emoNote').textContent = (S.R.licence_mode === 'commercial'
+    ? 'Bar: probability, solid when detected. Thin line: the colour head\'s weight for the emotion\'s colour.'
+    : 'Bar: probability, solid when detected. This model\'s colour head learned the NRC lexicon\'s colours, not emotions.')
+    + ' The node and its text take the colour of the strongest label.';
 }
 
 // The whole text, one span per leaf list in its colour; the current node stays bright.
@@ -535,7 +534,7 @@ function renderMap() {
     spans.push(h('span', {
       class: exact ? 'cur' : inside ? '' : 'out',
       style: { background: colour, color: inkFor(colour) },
-      title: `${path.join('.')} · ${colour} ${R.palette[info.top[i]][0]}`,
+      title: `${path.join('.')} · ${R.labels[info.top[i]]} · ${colour} ${R.emotion[R.labels[info.top[i]]].name}`,
       onclick: () => go(path),
     }, readable(text)));
   }
@@ -737,7 +736,7 @@ function cubeTip(ev, i) {
     tip.textContent = `${c}   cell ${i}\npath ${d.join('.')}\npixel row ${row}, column ${col}\nxyz  ${X}, ${Y}, ${Z}\n${S.picture.colours[i]}`;
   } else {
     const path = d.slice(CUBE_DEPTH - S.R.depth), leaf = nodeAt(path.slice(0, -1));
-    tip.textContent = `${shownWord(c)}   cell ${i}\npath ${path.join('.')}\nxyz  ${X}, ${Y}, ${Z}\n${leaf.colour} ${leaf.colourName}`;
+    tip.textContent = `${shownWord(c)}   cell ${i}\npath ${path.join('.')}\nxyz  ${X}, ${Y}, ${Z}\n${leaf.emotion} · ${leaf.colour} ${leaf.colourName}`;
   }
   const r = $('cube').getBoundingClientRect();
   tip.style.left = `${ev.clientX - r.left}px`; tip.style.top = `${ev.clientY - r.top}px`;

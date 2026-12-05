@@ -19,10 +19,16 @@ at fewer levels (`field_view`) is a stride over the Unit's text: dropping its la
 """
 from __future__ import annotations
 
-import curses
+import base64
 import os
+import sys
 import time
 from pathlib import Path
+
+try:
+    import curses
+except ImportError:              # in a browser (pygbag) there is no terminal: the arcade draws with pygame
+    curses = None
 
 import numpy as np
 
@@ -253,12 +259,28 @@ RECORDS_PATH = Path(os.environ.get("UNIKOODI_ARCADE")
                     or Path.home() / ".local" / "share" / "unikoodi" / "arcade.unit")
 
 
+WEB = sys.platform == "emscripten"    # running in a browser, built with pygbag
+STORAGE_KEY = "unikoodi-arcade"        # in a browser the records Unit lives in localStorage
+
+
+def _storage():
+    import platform  # pygbag's: the page's window object
+    return platform.window.localStorage
+
+
 def load_records() -> Unit:
-    """The records Unit from disk, or a fresh one (missing or damaged). Fields are only ever
-    added at the end, so an older, shorter records Unit keeps its values."""
+    """The records Unit from disk (in a browser: from localStorage, as the .unit file's bytes
+    in base64), or a fresh one (missing or damaged). Fields are only ever added at the end, so
+    an older, shorter records Unit keeps its values."""
     try:
+        if WEB:
+            saved = _storage().getItem(STORAGE_KEY)
+            if not saved:
+                return RECORDS.new()
+            RECORDS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            RECORDS_PATH.write_bytes(base64.b64decode(str(saved)))
         records = Unit.load(RECORDS_PATH)
-    except (OSError, ValueError):
+    except Exception:                  # missing, damaged, or storage blocked by the browser
         return RECORDS.new()
     if len(records) == RECORDS.size:
         return records
@@ -271,8 +293,31 @@ def save_records(records: Unit) -> None:
     try:
         RECORDS_PATH.parent.mkdir(parents=True, exist_ok=True)
         records.save(RECORDS_PATH)
-    except OSError:
-        pass  # records are a nicety; a read-only home must not stop the game
+        if WEB:
+            _storage().setItem(STORAGE_KEY, base64.b64encode(RECORDS_PATH.read_bytes()).decode("ascii"))
+    except Exception:
+        pass  # records are a nicety; a read-only home or blocked storage must not stop the game
+
+
+FONTS = Path(__file__).resolve().parent / "fonts"   # bundled fonts (the web build has no system fonts)
+FONT_FILES = {"dejavusansmono": "DejaVuSansMono.ttf", "dejavusans": "DejaVuSans.ttf"}
+
+
+def font_file(*names):
+    """A font file for the first of `names` found: bundled in fonts/, else a system font (via
+    pygame), else None (pygame's default font)."""
+    for name in names:
+        bundled = FONTS / FONT_FILES.get(name, name)
+        if bundled.is_file():
+            return str(bundled)
+    if WEB:
+        return None
+    import pygame
+    for name in names:
+        found = pygame.font.match_font(name)
+        if found:
+            return found
+    return None
 
 
 # ---------------------------------------------------------------------------

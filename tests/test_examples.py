@@ -1,4 +1,5 @@
 """The example games: their state, field and blocks are Units (no curses or pygame needed)."""
+import math
 import os
 import random
 import sys
@@ -7,7 +8,7 @@ import unittest
 from pathlib import Path
 
 try:
-    import numpy  # noqa: F401  (the games draw their fields with numpy: the [games] extra)
+    import numpy  # (the games draw their fields with numpy: the [games] extra)
 except ImportError:
     raise unittest.SkipTest("numpy is not installed") from None
 
@@ -144,6 +145,29 @@ class BreakerTests(unittest.TestCase):
         self.assertEqual(unit_breaker.get(s, "score"), 6 + unit_breaker.LEVEL_BONUS * 2)
         self.assertEqual(unit_breaker.blocks_left(blocks), unit_breaker.blocks_left(unit_breaker.level_blocks(1)))
 
+    def test_slate_moves_to_the_cell(self):
+        b, cell = unit_breaker, 1 / unitgame.SCALE
+        s = b.new_game(None)[0]
+        start = b.get(s, "slate")
+        tapped = b.player(s, False, True, exact=True)             # a tap: one cell
+        self.assertAlmostEqual(b.get(tapped, "slate") - start, cell)
+        released = b.player(tapped, False, False, exact=True)     # and it stops at once
+        self.assertEqual(b.get(released, "slate"), b.get(tapped, "slate"))
+        held, steps = s, []
+        for _ in range(16):                                       # held: faster each frame, to full speed
+            before = b.get(held, "slate")
+            held = b.player(held, False, True, exact=True)
+            steps.append(b.get(held, "slate") - before)
+        self.assertTrue(all(a < c for a, c in zip(steps[:8], steps[1:9])))
+        self.assertAlmostEqual(steps[-1], b.SLATE_SPEED, places=2)
+        aimed = s
+        for _ in range(10):                                       # the mouse: the slate's centre, to the cell
+            aimed = b.pointer(aimed, {("pointer", 3.3 + 7 * cell)})
+        self.assertAlmostEqual(b.get(aimed, "slate") + b.SLATE / 2, 3.3 + 7 * cell, places=6)
+        nudged = b.pointer(aimed, {("nudge", -1)})               # the wheel: one cell
+        self.assertAlmostEqual(b.get(aimed, "slate") - b.get(nudged, "slate"), cell, places=6)
+        self.assertFalse(b.get(nudged, "follow"))
+
     def test_records_saved_as_unit_file(self):
         s, blocks, sparks, records = unit_breaker.new_game(unitgame.RECORDS.new())
         s = unit_breaker.put(s, score=99, lives=1, stuck=False, ball_x=2.0, ball_y=24.8, vy=0.5, slate=15.0)
@@ -158,7 +182,7 @@ class BreakerTests(unittest.TestCase):
 class RacerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.game = unit_racer.Racer(seed=1, laps=1)
+        cls.game = unit_racer.Racer(seed=1, lengths=1)
 
     def test_monitor_is_a_625_square_depth8_unit(self):
         g = self.game
@@ -176,14 +200,74 @@ class RacerTests(unittest.TestCase):
         self.assertEqual(path, unit_racer.pixel_path(312, 101))
 
     def test_processes_are_units_in_units_out(self):
-        g = unit_racer.Racer(seed=1, laps=1)
+        g = unit_racer.Racer(seed=1, lengths=1)
         g.step({"up"})
         self.assertIsInstance(g.controls[0], Unit)
         self.assertEqual(g.controls[0].cells[:4], (True, False, False, False))
         self.assertEqual(set(g.stats), {"track", "input", "driver", "physics", "contact", "race", "render"})
 
+    def test_two_players_drive_their_own_cars(self):
+        g = unit_racer.Racer(seed=1, lengths=1, players=2, difficulty="hard")
+        self.assertEqual(g.names[:2], ("P1", "P2"))
+        for _ in range(4 * unit_racer.FPS):                 # through the countdown
+            g.step({"up"}, False, {"up", "left"})
+        self.assertEqual(g.controls[0].cells[:4], (True, False, False, False))
+        self.assertEqual(g.controls[1].cells[:4], (True, False, True, False))
+        self.assertEqual(unit_racer.RACE.get(g.race, "players"), 2)
+        self.assertEqual(unit_racer.LEVELS[unit_racer.RACE.get(g.race, "level")], "hard")
+
+    def test_difficulty_sets_engines_and_skill(self):
+        easy = unit_racer.grid_cars(self.game.line, 1, "easy")
+        expert = unit_racer.grid_cars(self.game.line, 1, "expert")
+        power = lambda cars: [unit_racer.CAR.get(c, "power") for c in cars]  # noqa: E731
+        self.assertEqual(power(easy)[0], power(expert)[0])                      # your car is the same
+        self.assertTrue(all(e < x for e, x in zip(power(easy)[1:], power(expert)[1:])))
+        self.assertEqual(unit_racer.CAR.get(expert[1], "skill"), 1.0)
+
+    def test_only_road_driving_counts(self):
+        """The road counter follows the centre line on the road, and stands still off it."""
+        g, racer = self.game, unit_racer
+        points = racer.line_points(g.line)
+        racing = racer.RACE.set(racer.new_race(1), phase=1)
+        go = racer.CONTROLS.new(up=True)
+
+        def drive(x, y, angle, frames=20):
+            i = int(numpy.hypot(points[:, 0] - x, points[:, 1] - y).argmin())
+            car = racer.set_car(racer.CAR.new(), x=x, y=y, angle=angle, progress=i, speed=0.5, power=1.0)
+            for _ in range(frames):
+                car = racer.physics_process(car, go, g.track, g.line, racing)
+            return racer.car_values(car)            # pixels, not fifth-pixels
+
+        ahead = points[5] - points[0]
+        along = math.atan2(ahead[1], ahead[0])
+        on = drive(*points[0], along)
+        self.assertGreater(on["road"], 10)
+        codes = racer.track_codes(g.track)               # a grass pixel next to the road
+        normal = numpy.array([-ahead[1], ahead[0]]) / numpy.hypot(*ahead)
+        for i in range(0, racer.POINTS, 25):
+            x, y = points[i] + normal * (racer.HALF + 14)
+            if chr(codes[racer.Y_PART[int(y)] + racer.X_PART[int(x)]]) in "gh":
+                tangent = points[(i + 5) % racer.POINTS] - points[i]
+                off = drive(x, y, math.atan2(tangent[1], tangent[0]), frames=6)
+                if racer.surface(g.track, off["x"], off["y"]) in "gh":
+                    self.assertEqual(off["road"], 0)
+                    self.assertNotEqual(off["progress"], 0)
+                    return
+        self.fail("no grass beside the road")
+
+    def test_the_goal_is_road_not_laps(self):
+        race = unit_racer.new_race(2)
+        self.assertEqual(unit_racer.RACE.get(race, "goal"), 2 * unit_racer.POINTS)
+        racing = unit_racer.RACE.set(race, phase=1)
+        car = unit_racer.CAR.new(lap=4, road=unit_racer.POINTS)     # many laps, not enough road
+        _, (out,) = unit_racer.race_process(racing, [car])
+        self.assertFalse(unit_racer.CAR.get(out, "finished"))
+        car = unit_racer.CAR.new(lap=1, road=2 * unit_racer.POINTS)
+        _, (out,) = unit_racer.race_process(racing, [car])
+        self.assertTrue(unit_racer.CAR.get(out, "finished"))
+
     def test_a_race_on_autopilot_finishes(self):
-        g = unit_racer.Racer(seed=2, laps=1)
+        g = unit_racer.Racer(seed=2, lengths=1)
         for _ in range(60 * unit_racer.FPS):
             g.step(set(), autopilot=True)
             if unit_racer.RACE.get(g.race, "phase") == 3:

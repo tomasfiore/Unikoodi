@@ -237,16 +237,38 @@ three computer drivers on a generated circuit. Its monitor is a depth-8 Unit of 
 625 × 625 cells (paths interleave row and column digits, like a picture Unit), painted through
 a palette Unit of `Colour` cells; every process (track, input, drivers, physics, contact, race
 control, render) takes Units and returns Units, and the side panel shows them like a process
-monitor.
+monitor. The race is a distance on the road, not a number of laps: every car must drive five
+circuit lengths of road, and only driving on the tarmac counts, so a car that cuts across the
+grass or spins into the sand loses that ground and may need an extra lap to finish.
 
 ```bash
-python examples/unit_racer.py          # arrows/WASD drive, Tab autopilot, N new track
+python examples/unit_racer.py          # a menu: 1 or 2 players, easy / normal / hard / expert drivers
+python examples/unit_racer.py --players 2 --difficulty hard   # P1 arrows, P2 WASD
+python examples/unit_racer.py --lengths 2                     # a shorter race: two lengths of road
 ```
 
-The window shows the field one level up (625 × 625: every fifth cell each way, a stride over
-the Unit's text) and `Z` opens a lens on the cells under the mouse at full resolution. A
+The arcade window sizes itself to the screen and draws the field from its cells: at 625 × 625
+it shows every fifth cell each way (a stride over the Unit's text), larger it reads the cell
+under each pixel, and `Z` opens a lens on the cells under the mouse at full resolution. A
 cell's index in the Unit is a row part plus a column part, so frames are drawn straight
-into Unit order in a few milliseconds.
+into Unit order in a few milliseconds. In Unit Breaker the slate moves to the cell (1/3125 of
+the field): the mouse steers it, the wheel nudges it one cell, and a tap of an arrow key moves
+it one cell, faster the longer the key is held.
+
+**In a web browser.** The arcade also runs as a web page, built with
+[pygbag](https://pygame-web.github.io/) (pygame-ce and Python compiled to WebAssembly). The
+games are the same code: their loops are async, so the browser draws between frames.
+
+```bash
+pip install pygbag
+scripts/build_web.sh            # -> build/unit-arcade/ (index.html, the game package, an icon)
+scripts/build_web.sh --serve    # ... and try it at http://localhost:8000
+```
+
+Upload the files in `build/unit-arcade/` to a folder of any static web host (for example
+`https://example.org/arcade/`). The page loads the Python runtime, numpy and pygame-ce from
+pygbag's CDN; a click starts it. Records are kept in the browser's localStorage. In a browser
+the chess engine thinks between frames (there are no threads), for at most two seconds a move.
 
 **Unit Chess** (`python examples/unit_chess.py`, or the window) keeps every position in one
 125-cell Unit: the 64 squares as one-character words, then bool and digit cells for the side

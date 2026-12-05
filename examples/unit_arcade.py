@@ -11,14 +11,19 @@ summary, and it reads held keys directly, so two players can hold their keys at 
     python examples/unit_arcade.py breaker
     python examples/unit_arcade.py racer       # its own 625 x 625 monitor Unit, drawn 1:1
 
-Every frame is a depth-10 field Unit of 3125 x 3125 cells. The window shows it one level up,
-625 x 625 (every fifth cell each way: the Unit's last level dropped); Z turns on a lens that
-shows the cells under the mouse at full resolution. Faint lines mark the field's 5 x 5
-top-level branches.
+Every frame is a depth-10 field Unit of 3125 x 3125 cells. The window is sized to the screen
+(`--cell` pixels per game unit; 25 gives the old 625 x 625 field) and draws the field from all
+of its cells, each screen pixel showing the cell under it, so on a large screen the field is
+shown at close to its full resolution; Z turns on a lens that shows the cells under the mouse
+at 1:1. Faint lines mark the field's 5 x 5 top-level branches.
+
+In Unit Breaker the mouse steers the slate (to the cell), the wheel nudges it one cell, and a
+click launches the ball.
 """
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 
 import numpy as np
@@ -27,7 +32,18 @@ import unit_breaker
 import unit_chess
 import unit_racer
 import unit_rally
-from unitgame import FINE, GLYPHS, SIDE, WIDTH, field_cells, field_view, load_records
+from unitgame import (
+    FINE,
+    GLYPHS,
+    SIDE,
+    WEB,
+    WIDTH,
+    X_PART,
+    Y_PART,
+    field_cells,
+    font_file,
+    load_records,
+)
 
 COLS, ROWS = 80, 28                       # the terminal grid the games lay themselves out on
 LENS = 250                                # the zoom lens: cells shown at full resolution
@@ -48,7 +64,7 @@ GAMES = {  # module, new game, two lines for the chooser, whether held keys repe
     "chess": (unit_chess, lambda: unit_chess.new_game(load_records()),
               "every position a 125-cell Unit", "5 levels, Morphy, masters", False),
     # The racer runs its own loop in this window (unit_racer.play): no start, tick or draw.
-    "racer": (unit_racer, None, "a 625 × 625 monitor Unit", "every process a Unit, five laps", True),
+    "racer": (unit_racer, None, "a 625 × 625 monitor Unit", "a race of road, not laps", True),
 }
 ACCENTS = ("cyan", "magenta", "yellow", "green")
 
@@ -71,7 +87,7 @@ class PygameScreen:
         self.bold = pygame.font.Font(font_path, int(ch * 0.78))
         self.bold.set_bold(True)
         self.cache = {}
-        self.zoom, self.grid, self.last = False, None, None
+        self.zoom, self.grid, self.last, self.sample, self.stride = False, None, None, None, None
         self.board_at, self.piece_font, self.label_font = None, None, None
 
     # --- text -------------------------------------------------------------
@@ -95,18 +111,20 @@ class PygameScreen:
 
     # --- the field ----------------------------------------------------------
     def field(self, field, style, floor=True, top=0, border="blue", colours=None, terminal=None):
-        """Draw the field Unit's cells: its 625 x 625 view (one level up from the 3125 x 3125
-        cells) through a colour table, plus a lens at full resolution while Z is on."""
-        side = SIDE * self.ch                                    # 625 pixels at the default size
+        """Draw the field Unit's cells through a colour table, as an 8-bit picture whose
+        palette is that table (the cells' character codes are its pixels), plus a lens at
+        full resolution while Z is on."""
+        side = SIDE * self.ch                                    # 625 pixels at --cell 25
         area = pygame.Rect(self.cw, (top + 1) * self.ch, side, side)
         lut = np.empty((256, 3), np.uint8)
         lut[:] = FIELD
         for char, (name, bold, dim) in (colours or {}).items():
             lut[ord(char)] = shade(PALETTE[name], bold, dim)
-        view = field_view(field, 4)                              # 625 x 625 character codes
-        rgb = lut[view]
-        rgb[(view == ord(" ")) & self._grid(view.shape[0])] = GRID   # the Unit's 5 x 5 branches
-        picture = pygame.surfarray.make_surface(rgb.swapaxes(0, 1))
+        lut[0] = GRID                                            # code 0: the branch lines
+        codes = self._view(field, side)                          # (x, y): side x side codes
+        codes[(codes == ord(" ")) & self._grid(codes.shape[0])] = 0   # the Unit's 5 x 5 branches
+        picture = pygame.surfarray.make_surface(codes)
+        picture.set_palette([tuple(c) for c in lut])
         if picture.get_width() != side:
             picture = pygame.transform.scale(picture, (side, side))
         self.surface.blit(picture, area.topleft)
@@ -120,6 +138,27 @@ class PygameScreen:
                 pygame.draw.line(self.surface, PALETTE["red"] if border == "blue" else edge,
                                  (area.left + k, area.bottom + 2), (area.left + k + 6, area.bottom + 2), width)
         self.last = (field, area, lut)                           # for the lens, drawn over everything
+
+    def _view(self, field, side: int) -> np.ndarray:
+        """The field as side x side character codes, indexed (x, y). Up to 625 pixels: the Unit one level up
+        (every fifth cell). Larger: every pixel reads the cell under its centre, from all
+        3125 x 3125 cells."""
+        if side <= 625:                                          # every fifth cell each way
+            if self.stride is None:                              # (x, y) -> index in text[::25]
+                at = np.arange(625) * 5
+                self.stride = (X_PART[at][:, None] + Y_PART[at][None, :]) // 25
+            return np.frombuffer(field.text[::25].encode("ascii"), np.uint8)[self.stride]
+        if self.sample is None or self.sample.shape[0] != side:   # indexed (x, y), as pygame wants
+            at = ((np.arange(side) + 0.5) * FINE / side).astype(np.int64)
+            self.sample = X_PART[at][:, None] + Y_PART[at][None, :]
+        return np.frombuffer(field.text.encode("ascii"), np.uint8)[self.sample]
+
+    def to_units(self, px: int) -> float | None:
+        """A window x coordinate over the last field drawn, in game units (None off the field)."""
+        if not self.last:
+            return None
+        area = self.last[1]
+        return (px - area.left) / area.width * SIDE if area.left <= px < area.right else None
 
     def _grid(self, n: int) -> np.ndarray:
         if self.grid is None or self.grid.shape[0] != n:
@@ -158,7 +197,7 @@ class PygameScreen:
         square = side // 8
         self.board_at = (x0, y0, square, flipped)
         if self.piece_font is None or self.piece_font.get_height() < square * 0.9:
-            path = pygame.font.match_font("dejavusans") or pygame.font.match_font("freesans")
+            path = font_file("dejavusans", "freesans")
             self.piece_font = pygame.font.Font(path, int(square * 0.82))
             self.label_font = pygame.font.Font(path, max(10, square // 6))
         cursor = marks.get("cursor")
@@ -274,8 +313,16 @@ class PygameScreen:
 
 
 def font_and_cell(target_ch: int = 24):
-    path = pygame.font.match_font("dejavusansmono") or pygame.font.match_font("monospace")
+    path = font_file("dejavusansmono", "monospace")
     return path, max(8, target_ch // 2), target_ch
+
+
+def fit_cell() -> int:
+    """The largest game unit (in pixels, even) whose window fits on the screen: the window is
+    COLS half-units wide and ROWS units high, and leaves room for the title bar and a panel."""
+    sizes = pygame.display.get_desktop_sizes() if hasattr(pygame.display, "get_desktop_sizes") else []
+    width, height = sizes[0] if sizes else (1280, 800)
+    return max(16, min(int(width * 0.96) // (COLS // 2), int(height * 0.88) // ROWS) // 2 * 2)
 
 
 def key_codes(event) -> int | None:
@@ -286,14 +333,15 @@ def key_codes(event) -> int | None:
     return None
 
 
-def play(window, scr, clock, name: str, fps: int, frames: int | None = None, script=None) -> bool:
+async def play(window, scr, clock, name: str, fps: int, frames: int | None = None, script=None) -> bool:
     """Run one game until its menu quits (True) or the window closes (False)."""
     module, start, _, _, held = GAMES[name]
     if start is None:                                      # a game with a loop of its own
-        return module.play(pygame, window, frames=frames, autopilot=bool(script))
+        return await module.play(pygame, window, frames=frames, autopilot=bool(script))
     game, frame = start(), 0
+    mouse = hasattr(module, "pointer")                      # a game the mouse steers (Breaker)
     while frames is None or frame < frames:
-        keys = set()
+        keys = {module.EXACT} if held and hasattr(module, "EXACT") else set()
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return False
@@ -308,6 +356,14 @@ def play(window, scr, clock, name: str, fps: int, frames: int | None = None, scr
                 code = scr.click_px(event.pos)                 # a board square clicked
                 if code is not None:
                     keys.add(code)
+                elif mouse and scr.to_units(event.pos[0]) is not None:
+                    keys.add(ord(" "))                         # a click launches the ball
+            if mouse and event.type == pygame.MOUSEMOTION:
+                x = scr.to_units(event.pos[0])
+                if x is not None:
+                    keys.add(("pointer", x))
+            if mouse and event.type == pygame.MOUSEWHEEL:
+                keys.add(("nudge", event.y - event.x))         # one cell per notch
         if held:
             pressed = pygame.key.get_pressed()
             keys |= {code for key, code in HELD.items() if pressed[key]}   # held keys move every frame
@@ -321,18 +377,19 @@ def play(window, scr, clock, name: str, fps: int, frames: int | None = None, scr
         scr.lens()
         pygame.display.flip()
         clock.tick(fps)
+        await asyncio.sleep(0)                             # a browser draws between frames
         frame += 1
     return True
 
 
-def chooser(window, scr, clock) -> str | None:
+async def chooser(window, scr, clock) -> str | None:
     names = list(GAMES)
     while True:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return None
             if event.type == pygame.KEYDOWN:
-                if event.key in (pygame.K_q, pygame.K_ESCAPE):
+                if event.key in (pygame.K_q, pygame.K_ESCAPE) and not WEB:   # a web page stays open
                     return None
                 for i, name in enumerate(names):
                     if event.unicode == str(i + 1):
@@ -357,39 +414,52 @@ def chooser(window, scr, clock) -> str | None:
             scr.put(y + 0.4, 12, f"{i + 1}", "yellow", True)
             scr.put(y + 0.4, 16, f"Unit {name.capitalize()}", ACCENTS[i], True)
             scr.put(y + 1.4, 16, f"{line} · {extra}")
-        for row, text in ((22, f"1-{len(names)} or click to play · Q quits"),
+        for row, text in ((22, f"1-{len(names)} or click to play" + ("" if WEB else " · Q quits")),
                           (23, "W/S ↑/↓ ←/→ A/D move · P pause · U Units"),
-                          (24, "Z: a lens on the full 3125 × 3125 cells (mouse)")):
+                          (24, "Breaker: mouse steers, wheel nudges a cell · Z: a 1:1 lens")):
             scr.put(row, middle(text), text, "blue")
         pygame.display.flip()
         clock.tick(30)
+        await asyncio.sleep(0)
+
+
+WEB_CELL = 25                             # in a browser: a 1000 x 700 canvas, which the page scales
+
+
+async def arcade(game: str | None = None, cell: int | None = None, fps: int = 30,
+                 screenshot: str | None = None):
+    """The arcade: the chooser, then each game, until the chooser quits. An async loop, so that
+    the same code runs on the desktop (asyncio.run) and in a browser (pygbag)."""
+    pygame.init()
+    font_path, cw, ch = font_and_cell(cell or (WEB_CELL if WEB else fit_cell()))
+    window = pygame.display.set_mode((COLS * cw, ROWS * ch))
+    pygame.display.set_caption("Unit Arcade")
+    scr, clock = PygameScreen(window, cw, ch, font_path), pygame.time.Clock()
+    if screenshot:                          # e.g. --screenshot out.png breaker
+        await play(window, scr, clock, game or "breaker", 1000, frames=240,
+                   script={10: {ord(" ")}, 11: {ord(" ")}, 60: {ord("u")}})
+        pygame.image.save(window, screenshot)
+        return
+    choice = game
+    while True:
+        choice = choice or await chooser(window, scr, clock)
+        if choice is None or not await play(window, scr, clock, choice, fps):
+            break
+        choice = None
+    pygame.quit()
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("game", nargs="?", choices=list(GAMES))
     p.add_argument("--fps", type=int, default=30)
-    p.add_argument("--cell", type=int, default=25, help="pixels per game unit: 25 shows 625 x 625")
+    p.add_argument("--cell", type=int, help="pixels per game unit (25 shows the field 625 x 625); "
+                   "default: as large as the screen allows")
     p.add_argument("--screenshot", help="run a short scripted session and save a picture (testing)")
     args = p.parse_args(argv)
-    pygame.init()
-    font_path, cw, ch = font_and_cell(args.cell)
-    window = pygame.display.set_mode((COLS * cw, ROWS * ch), pygame.SCALED | pygame.RESIZABLE)
-    pygame.display.set_caption("Unit Arcade")
-    scr, clock = PygameScreen(window, cw, ch, font_path), pygame.time.Clock()
-    if args.screenshot:                     # e.g. --screenshot out.png breaker
-        play(window, scr, clock, args.game or "breaker", 1000, frames=240,
-             script={10: {ord(" ")}, 11: {ord(" ")}, 60: {ord("u")}})
-        pygame.image.save(window, args.screenshot)
-        return
-    choice = args.game
-    while True:
-        choice = choice or chooser(window, scr, clock)
-        if choice is None or not play(window, scr, clock, choice, args.fps):
-            break
-        choice = None
-    pygame.quit()
-    sys.exit(0)
+    asyncio.run(arcade(args.game, args.cell, args.fps, args.screenshot))
+    if not args.screenshot:
+        sys.exit(0)
 
 
 if __name__ == "__main__":
