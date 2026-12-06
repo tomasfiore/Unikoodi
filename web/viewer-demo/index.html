@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unit Viewer – demo</title>
+<meta name="description" content="Wikipedia articles as Units – trees in which every node has five children – with the emotions an emotion model read in every node.">
+<style>
+/* A static demo of the Unikoodi viewer: no server and no model. The emotion model read every
+   article once (scripts/export_viewer_demo.py); this page shows what it saw, node by node.
+   data/index.json lists the articles and the model, data/<id>.json holds one article. */
+:root{color-scheme:light;--bg:#f6f7f5;--panel:#fff;--ink:#16201b;--soft:#5d6b64;--line:#dfe4e0;--accent:#1f3a2f;--focus:#e2566a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+h1,h2,h3{line-height:1.15;margin:0}
+a{color:var(--accent)}
+button{font:inherit}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.app{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:100vh}
+aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;max-height:100vh;position:sticky;top:0}
+.brand{padding:18px 18px 10px}
+.brand h1{font-size:20px}
+.home{display:inline-block;font-size:13px;font-weight:600;margin-bottom:8px;text-decoration:none}
+.brand p{margin:4px 0 0;color:var(--soft);font-size:14px}
+.filters{padding:6px 18px 10px;display:grid;gap:8px}
+.filters input{width:100%;font-size:16px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:#fbfcfb}
+.langs{display:flex;gap:6px}
+.langs button{flex:1;min-height:36px;border:1px solid var(--line);background:none;border-radius:99px;cursor:pointer;font-size:14px;font-weight:600}
+.langs button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+.list{overflow:auto;padding:4px 10px 18px;flex:1}
+.item{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;text-align:left;background:none;border:0;border-radius:10px;padding:8px 8px;cursor:pointer;min-height:44px}
+.item:hover{background:#f1f4f2}
+.item[aria-current=true]{background:#e6ede9}
+.item .sw{width:18px;height:18px;border-radius:5px;border:1px solid #0001}
+.item span.t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item small{color:var(--soft);font-size:12px;font-weight:600;text-transform:uppercase}
+.mobile{display:none}
+main{padding:clamp(16px,3vw,36px);display:grid;gap:22px;align-content:start}
+.head{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:baseline}
+.head h2{font-size:clamp(26px,3.4vw,38px)}
+.head a{font-weight:600}
+.note{color:var(--soft);font-size:14px;margin:0}
+.crumbs{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:14px}
+.crumbs button{border:1px solid var(--line);background:var(--panel);border-radius:99px;padding:2px 12px;min-height:32px;cursor:pointer;font-family:ui-monospace,Menlo,monospace}
+.crumbs button[aria-current=true]{background:var(--accent);color:#fff;border-color:var(--accent)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:22px;align-items:start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px}
+.card h3{font-size:15px;text-transform:none;color:var(--soft);font-weight:600;margin-bottom:10px}
+.node-top{display:flex;gap:14px;align-items:center;margin-bottom:12px}
+.big{width:54px;height:54px;border-radius:12px;border:1px solid #0001;flex:none}
+.node-top b{font-size:20px;display:block;text-transform:capitalize}
+.node-top span{color:var(--soft);font-size:14px}
+.bars{display:grid;gap:6px}
+.bar{display:grid;grid-template-columns:96px minmax(0,1fr) 44px;gap:10px;align-items:center;font-size:14px}
+.bar .track{position:relative;height:12px;background:#eef1ef;border-radius:6px;overflow:hidden}
+.bar .fill{position:absolute;inset:0 auto 0 0;border-radius:6px}
+.bar .th{position:absolute;top:-2px;bottom:-2px;width:2px;background:#16201b55}
+.bar .v{text-align:right;font-variant-numeric:tabular-nums;color:var(--soft)}
+.bar.on .name{font-weight:700}
+.kids{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.kid{border:1px solid var(--line);border-radius:12px;padding:10px;text-align:left;background:var(--panel);cursor:pointer;display:flex;flex-direction:column;gap:6px;min-height:118px}
+.kid:hover{border-color:#9fb0a7}
+.kid:disabled{cursor:default;opacity:.45}
+.kid .sw{height:26px;border-radius:7px;border:1px solid #0001}
+.kid b{font-size:13px;font-family:ui-monospace,Menlo,monospace}
+.kid span{font-size:13px;color:var(--soft);line-height:1.35;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.kid i{font-style:normal;font-size:12px;font-weight:600;text-transform:capitalize}
+.cells{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.cells div{border:1px solid var(--line);border-radius:10px;padding:10px;font-family:ui-monospace,Menlo,monospace;font-size:14px;white-space:pre;overflow:hidden;text-overflow:ellipsis;min-height:44px}
+.text{font-size:17px;line-height:1.95;max-height:70vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.text span{border-radius:3px;cursor:pointer;transition:opacity .2s}
+.text.focus span{opacity:.28}
+.text.focus span.in{opacity:1}
+.text span.in{box-shadow:0 0 0 1px #16201b33}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--soft)}
+.legend span{display:inline-flex;gap:6px;align-items:center;text-transform:capitalize}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+footer{color:var(--soft);font-size:13px;border-top:1px solid var(--line);padding-top:16px}
+.empty{max-width:640px}
+.empty code{background:#eef1ef;padding:2px 6px;border-radius:6px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+@media(max-width:760px){
+  .app{grid-template-columns:1fr}
+  aside{display:none}
+  .mobile{display:grid;gap:8px}
+  .mobile select{font-size:16px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel);width:100%}
+  .kids,.cells{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .bar{grid-template-columns:84px minmax(0,1fr) 40px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="brand"><a class="home" id="home" href="../" hidden>← Back to the site</a><h1>Unit Viewer</h1><p>A demo: Wikipedia read by an emotion model, node by node.</p></div>
+    <div class="filters">
+      <input id="q" type="search" placeholder="Search articles" aria-label="Search articles">
+      <div class="langs" role="group" aria-label="Language">
+        <button data-l="" aria-pressed="true">All</button><button data-l="en" aria-pressed="false">English</button><button data-l="fi" aria-pressed="false">Suomi</button>
+      </div>
+    </div>
+    <nav class="list" id="list" aria-label="Articles"></nav>
+  </aside>
+
+  <main id="main">
+    <div class="mobile"><h1 style="font-size:22px">Unit Viewer</h1><select id="pick" aria-label="Article"></select></div>
+    <div id="view"><p class="note">Loading…</p></div>
+    <footer id="foot"></footer>
+  </main>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const S = { index: null, art: null, path: [], lang: "", q: "", cache: {} };
+
+// ---------- the Unit's arithmetic: a node's path is its digits, its cells one contiguous run ----------
+const span = (art, path) => {                 // [start, size) of the cells under a path
+  const size = 5 ** (art.depth - path.length);
+  return [path.reduce((i, d) => i * 5 + d, 0) * size, size];
+};
+const nodeIndex = path => path.reduce((i, d) => i * 5 + d, 0);
+const values = (art, path) => {               // the nine label probabilities of a node, 0..1
+  const row = art.emo[path.length], i = nodeIndex(path) * 9;
+  return row.slice(i, i + 9).map(v => v / 1000);
+};
+const present = (art, path) => {              // cells that are not empty under a node
+  const [a, n] = span(art, path); let c = 0;
+  for (let i = a; i < Math.min(a + n, art.cells.length); i++) if (art.cells[i] !== null) c++;
+  return c;
+};
+const words = (art, path, max) => {           // the node's text, for snippets
+  const [a, n] = span(art, path);
+  const t = art.cells.slice(a, Math.min(a + n, art.cells.length)).filter(x => x !== null).join("");
+  return max && t.length > max ? t.slice(0, max).trimEnd() + "…" : t;
+};
+// A node's colour, as the viewer gives it: the colour of its strongest label, its strongest
+// emotion (not neutral) as alpha. An empty node has none.
+const look = (vals, has = true) => {
+  const labels = S.index.labels;
+  let k = 0; vals.forEach((v, i) => { if (v > vals[k]) k = i; });
+  const intensity = has ? Math.max(...vals.slice(0, 8)) : 0;
+  return { label: labels[k], hex: S.index.emotion_colours[labels[k]][1], intensity };
+};
+const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1,3),16)},${parseInt(hex.slice(3,5),16)},${parseInt(hex.slice(5,7),16)},${a.toFixed(3)})`;
+const inkOn = (hex, a) => {                   // black or white text on that colour over white
+  const c = [1,3,5].map(i => parseInt(hex.slice(i, i + 2), 16) * a + 255 * (1 - a));
+  return (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) < 140 ? "#fff" : "#16201b";
+};
+
+// ---------- loading ----------
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return r.json();
+}
+
+async function boot() {
+  try { S.index = await getJSON("data/index.json"); }
+  catch (e) {
+    $("view").innerHTML = `<div class="empty card"><h2 style="font-size:22px;margin-bottom:8px">No articles exported yet</h2>
+      <p>This demo shows readings exported from a trained model. In the Unikoodi folder, run</p>
+      <p><code>python scripts/export_viewer_demo.py</code></p>
+      <p>and commit <code>web/viewer-demo/data/</code>.</p></div>`;
+    return;
+  }
+  renderFoot(); renderList(); renderLegendOnce();
+  const want = location.hash.slice(1);
+  const first = S.index.articles.find(a => a.id === want) || S.index.articles[0];
+  if (first) open(first.id); else $("view").innerHTML = `<p class="note">The export holds no articles.</p>`;
+}
+
+async function open(id, path = []) {
+  try {
+    S.art = S.cache[id] || (S.cache[id] = await getJSON(`data/${encodeURIComponent(id)}.json`));
+    S.path = path;
+    if (location.hash.slice(1) !== id) history.replaceState(null, "", "#" + id);
+    renderList(); render();
+    document.querySelector("main").scrollTo?.(0, 0);
+  } catch (e) { $("view").innerHTML = `<p class="note">Could not open the article (${esc(e.message)}).</p>`; }
+}
+
+// ---------- the article list ----------
+function renderList() {
+  const arts = S.index.articles.filter(a => (!S.lang || a.lang === S.lang)
+    && (!S.q || a.title.toLowerCase().includes(S.q)));
+  const sw = a => { const hex = S.index.emotion_colours[a.emotion][1]; return rgba(hex, Math.max(.15, a.intensity)); };
+  $("list").innerHTML = arts.map(a => `<button class="item" data-id="${esc(a.id)}" aria-current="${S.art?.id === a.id}">
+      <i class="sw" style="background:${sw(a)}"></i><span class="t">${esc(a.title)}</span><small>${esc(a.lang)}</small></button>`).join("")
+    || `<p class="note" style="padding:8px">No article matches.</p>`;
+  $("pick").innerHTML = S.index.articles.map(a =>
+    `<option value="${esc(a.id)}" ${S.art?.id === a.id ? "selected" : ""}>${esc(a.title)} (${esc(a.lang)})</option>`).join("");
+}
+
+// ---------- one node ----------
+function render() {
+  const art = S.art, path = S.path, depth = art.depth;
+  const vals = values(art, path), has = present(art, path), me = look(vals, has > 0);
+  const crumbs = [`<button data-p="" aria-current="${!path.length}">article</button>`]
+    .concat(path.map((_, i) => { const p = path.slice(0, i + 1).join("."); return `<span>›</span><button data-p="${p}" aria-current="${i === path.length - 1}">${p}</button>`; }));
+  const th = S.index.thresholds;
+  const bars = S.index.labels.map((l, i) => {
+    const v = vals[i], hex = S.index.emotion_colours[l][1];
+    return `<div class="bar ${v >= th[i] && has ? "on" : ""}"><span class="name" style="text-transform:capitalize">${esc(l)}</span>
+      <span class="track"><span class="fill" style="width:${(v * 100).toFixed(1)}%;background:${hex}"></span><span class="th" style="left:${(th[i] * 100).toFixed(1)}%"></span></span>
+      <span class="v">${v.toFixed(2)}</span></div>`;
+  }).join("");
+
+  let below;
+  if (path.length < depth - 1) {             // five child nodes
+    below = `<div class="kids">${[0,1,2,3,4].map(d => {
+      const p = path.concat(d), n = present(art, p), lk = look(values(art, p), n > 0);
+      return `<button class="kid" data-p="${p.join(".")}" ${n ? "" : "disabled"}>
+        <i class="sw" style="background:${n ? rgba(lk.hex, Math.max(.12, lk.intensity)) : "#f1f3f2"}"></i>
+        <b>${p.join(".")}</b><i>${n ? esc(lk.label) : "empty"}</i><span>${esc(words(art, p, 90)) || "—"}</span></button>`;
+    }).join("")}</div>`;
+  } else {                                   // a leaf list: its five cells
+    const [a] = span(art, path);
+    below = `<div class="cells">${[0,1,2,3,4].map(d => {
+      const c = art.cells[a + d];
+      return `<div title="cell ${path.concat(d).join(".")}">${c === null || c === undefined ? "<span style='color:#9aa'>∅</span>" : esc(JSON.stringify(c).slice(1, -1))}</div>`;
+    }).join("")}</div>`;
+  }
+
+  $("view").innerHTML = `
+    <div class="head"><h2>${esc(art.title)}</h2><a href="${esc(art.url)}" target="_blank" rel="noopener">Wikipedia ↗</a></div>
+    <p class="note">${art.cells.length.toLocaleString("en")} cells · depth ${depth} · ${(5 ** depth).toLocaleString("en")} places in the tree${art.truncated ? " · the article's beginning, one cube of cells" : ""}</p>
+    <div class="crumbs">${crumbs.join("")}</div>
+    <div class="grid">
+      <section class="card">
+        <h3>${path.length ? `Node ${path.join(".")}` : "The whole article"} · ${has.toLocaleString("en")} cells</h3>
+        <div class="node-top"><i class="big" style="background:${rgba(me.hex, Math.max(.08, me.intensity))}"></i>
+          <div><b>${has ? esc(me.label) : "empty"}</b><span>${has ? `intensity ${me.intensity.toFixed(2)} · strongest label` : "no cells here"}</span></div></div>
+        <div class="bars">${bars}</div>
+        <p class="note" style="margin-top:10px">Bold labels pass the model's detection threshold (the tick).</p>
+      </section>
+      <section class="card">
+        <h3>${path.length < depth - 1 ? "Its five children" : "Its five cells"}</h3>
+        ${below}
+      </section>
+    </div>
+    <section class="card">
+      <h3>The text, coloured by its 5-cell leaf lists · click to go to one</h3>
+      <div class="text ${path.length ? "focus" : ""}" id="text"></div>
+      <div class="legend" id="legend" style="margin-top:12px"></div>
+    </section>`;
+  renderText();
+  $("legend").innerHTML = S.legend;
+}
+
+function renderText() {
+  const art = S.art, depth = art.depth, [a, n] = span(art, S.path);
+  const leaves = Math.ceil(art.cells.length / 5), out = [];
+  const row = art.emo[depth - 1];
+  for (let j = 0; j < leaves; j++) {
+    const cells = art.cells.slice(j * 5, j * 5 + 5).filter(c => c !== null);
+    if (!cells.length) continue;
+    const vals = row.slice(j * 9, j * 9 + 9).map(v => v / 1000), lk = look(vals);
+    const blank = !cells.join("").trim();     // a paragraph break: no colour, just the break
+    const alpha = blank ? 0 : Math.min(.85, lk.intensity * .9);
+    const inside = j * 5 >= a && j * 5 < a + n;
+    out.push(`<span data-j="${j}" class="${inside ? "in" : ""}" title="${esc(lk.label)} ${lk.intensity.toFixed(2)}" style="background:${rgba(lk.hex, alpha)};color:${inkOn(lk.hex, alpha)}">${esc(cells.join(""))}</span>`);
+  }
+  $("text").innerHTML = out.join("");
+  const first = $("text").querySelector("span.in");
+  if (S.path.length && first) first.scrollIntoView({ block: "nearest" });
+}
+
+function renderLegendOnce() {
+  S.legend = S.index.labels.map(l => `<span><i style="background:${S.index.emotion_colours[l][1]}"></i>${esc(l)}</span>`).join("");
+}
+
+function renderFoot() {
+  const m = S.index.model;
+  const research = m.licence_mode && m.licence_mode !== "commercial";
+  $("foot").innerHTML = `Readings by the model <b>${esc(m.checkpoint)}</b>${m.stage ? ` (${esc(m.stage)}${m.step != null ? `, step ${esc(m.step)}` : ""})` : ""},
+    exported ${esc(S.index.exported)}${research ? " · trained for non-commercial research" : ""}.
+    Nothing runs here: these are its answers, saved once.
+    Article texts are from Wikipedia, under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>; each article links to its page.
+    Code: <a href="https://github.com/tomasfiore/Unikoodi" target="_blank" rel="noopener">Unikoodi</a>.`;
+}
+
+// ---------- events ----------
+document.addEventListener("click", e => {
+  const item = e.target.closest(".item"); if (item) return open(item.dataset.id);
+  const nb = e.target.closest("[data-p]");
+  if (nb && S.art) { S.path = nb.dataset.p === "" ? [] : nb.dataset.p.split(".").map(Number); return render(); }
+  const sp = e.target.closest("#text span[data-j]");
+  if (sp && S.art) {                      // the leaf list's path: its index in base 5
+    let j = +sp.dataset.j; const p = [];
+    for (let i = 0; i < S.art.depth - 1; i++) { p.unshift(j % 5); j = Math.floor(j / 5); }
+    S.path = p; render();
+  }
+  const lb = e.target.closest(".langs button");
+  if (lb) { S.lang = lb.dataset.l; document.querySelectorAll(".langs button").forEach(b => b.setAttribute("aria-pressed", b === lb)); renderList(); }
+});
+$("q").addEventListener("input", e => { S.q = e.target.value.trim().toLowerCase(); renderList(); });
+$("pick").addEventListener("change", e => open(e.target.value));
+document.addEventListener("keydown", e => {
+  if (!S.art || e.target.matches("input,select")) return;
+  if (e.key === "Escape" || e.key === "Backspace") { if (S.path.length) { S.path = S.path.slice(0, -1); render(); e.preventDefault(); } }
+  if (/^[1-5]$/.test(e.key) && S.path.length < S.art.depth - 1) {
+    const p = S.path.concat(+e.key - 1); if (present(S.art, p)) { S.path = p; render(); }
+  }
+});
+window.addEventListener("hashchange", () => { const id = location.hash.slice(1); if (id && id !== S.art?.id) open(id); });
+if (location.pathname.includes("/viewer/")) $("home").hidden = false;   // hosted inside a site
+boot();
+}
+</script>
+</body>
+</html>

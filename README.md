@@ -212,6 +212,19 @@ Traverse any Unit node by node; step through the model's layers; see which words
 attends to and what it guesses for hidden ones; follow training live; and view a
 depth-6 Unit — 15 625 words, or a picture — as a 25 × 25 × 25 cube.
 
+**A demo for any website.** [`web/viewer-demo/`](web/viewer-demo/) is a small static version
+of the viewer: no server and no model. It shows Wikipedia articles as Units, node by node, with
+the emotions the model read in every node, saved once by
+[`scripts/export_viewer_demo.py`](scripts/export_viewer_demo.py):
+
+```bash
+python scripts/export_viewer_demo.py       # the best model x a set of articles per digested wiki
+cd web/viewer-demo && python -m http.server # try it at http://localhost:8000
+```
+
+Commit `web/viewer-demo/data/` and upload the folder to any static host. The article texts
+are Wikipedia's (CC BY-SA 4.0); the page links each to its source.
+
 **book…** opens the library — every book in `unit_library/books/`, searchable by title or
 author and filterable by language and copyright — and loads a book one 15 625-word
 part (one full cube) at a time, with ◀ ▶ to page through it. Bookmarks:
