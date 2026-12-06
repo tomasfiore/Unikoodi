@@ -60,6 +60,9 @@ class Layout:
                        cells holding the base-5 digits of the cell coordinate 0-3124
         ("signed", s)  one unorm cell holding -s..s
         ("count", n)   a counter of n base-5 digit cells, 0 .. 5**n - 1
+        ("fixed", n, step, low)
+                       a number low .. low + (5**n - 1) * step, to the step: n base-5 digit
+                       cells counting steps from low (positions in metres, angles, speeds)
     """
 
     WIDTHS = {"int": 1, "bool": 1, "unorm": 1, "pos": LEVELS, "signed": 1}
@@ -68,17 +71,22 @@ class Layout:
         self.fields = {}
         at = 0
         for name, kind in fields.items():
-            kind, arg = kind if isinstance(kind, tuple) else (kind, None)
+            if isinstance(kind, tuple) and kind[0] == "fixed":
+                kind, arg = "fixed", kind[1:]                     # (digits, step, low)
+            else:
+                kind, arg = kind if isinstance(kind, tuple) else (kind, None)
             self.fields[name] = (at, kind, arg)
-            at += arg if kind == "count" else self.WIDTHS[kind]
+            at += arg if kind == "count" else arg[0] if kind == "fixed" else self.WIDTHS[kind]
         self.size = at
 
     def new(self, **values) -> Unit:
         blank = {"int": [0], "bool": [False], "unorm": [0.0], "pos": [0] * LEVELS, "signed": [0.5]}
         cells = []
         for _, kind, arg in self.fields.values():
-            cells += [0] * arg if kind == "count" else blank[kind]
-        return self.set(Unit.from_values(cells), **values)
+            cells += [0] * arg if kind == "count" else [0] * arg[0] if kind == "fixed" else blank[kind]
+        zero = {name: 0.0 for name, (_, kind, arg) in self.fields.items()   # fixed fields start at 0
+                if kind == "fixed" and arg[2] < 0 <= arg[2] + (5 ** arg[0] - 1) * arg[1]}
+        return self.set(Unit.from_values(cells), **{**zero, **values})
 
     def get(self, state: Unit, name: str):
         at, kind, arg = self.fields[name]
@@ -88,8 +96,10 @@ class Layout:
         if kind == "signed":
             return (v(at) * 2 - 1) * arg
         n = 0
-        for i in range(LEVELS if kind == "pos" else arg):
+        for i in range(LEVELS if kind == "pos" else arg[0] if kind == "fixed" else arg):
             n = n * 5 + v(at + i)
+        if kind == "fixed":
+            return arg[2] + n * arg[1]
         return n / SCALE if kind == "pos" else n
 
     def set(self, state: Unit, **values) -> Unit:
@@ -106,6 +116,9 @@ class Layout:
             else:
                 if kind == "pos":
                     n, width = max(0, min(FINE - 1, round(value * SCALE))), LEVELS
+                elif kind == "fixed":
+                    digits, step, low = arg
+                    n, width = max(0, min(5 ** digits - 1, round((value - low) / step))), digits
                 else:
                     n, width = max(0, min(5 ** arg - 1, int(value))), arg
                 cells = []
@@ -254,6 +267,8 @@ RECORDS = Layout(
     rally_best=("count", 2), rally_wins=("count", 3), rally_beaten="int",
     chess_wins=("count", 3), chess_beaten="int", morphy_beaten="bool",
     racer_best=("count", 7), racer_wins=("count", 3),
+    hopper_best=("count", 7),
+    kart_best0=("count", 7), kart_best1=("count", 7), kart_best2=("count", 7), kart_wins=("count", 3),
 )
 RECORDS_PATH = Path(os.environ.get("UNIKOODI_ARCADE")
                     or Path.home() / ".local" / "share" / "unikoodi" / "arcade.unit")

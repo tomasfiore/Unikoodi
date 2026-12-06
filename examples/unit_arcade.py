@@ -1,6 +1,6 @@
-"""Unit Arcade: a graphical window for Unit Rally, Unit Breaker, Unit Chess and Unit Racer.
+"""Unit Arcade: a graphical window for Unit Rally, Breaker, Chess, Racer, Hopper and Kart.
 
-Rally, Breaker and Chess are unchanged: their rules and their draw functions are the ones
+Rally, Breaker, Chess and Hopper are unchanged: their rules and their draw functions are the ones
 the terminal versions use. This module only swaps the curses screen for a pygame one (``PygameScreen``)
 with the same drawing calls, which paints the field Unit's cells instead of a 25 x 25
 summary, and it reads held keys directly, so two players can hold their keys at once.
@@ -10,6 +10,8 @@ summary, and it reads held keys directly, so two players can hold their keys at 
     python examples/unit_arcade.py rally       # or start one directly
     python examples/unit_arcade.py breaker
     python examples/unit_arcade.py racer       # its own 625 x 625 monitor Unit, drawn 1:1
+    python examples/unit_arcade.py hopper      # hop crystals and duck drones, endlessly
+    python examples/unit_arcade.py kart        # a 3D kart race on an ASCII (or unipixel) screen
 
 Every frame is a depth-10 field Unit of 3125 x 3125 cells. The window is sized to the screen
 (`--cell` pixels per game unit; 25 gives the old 625 x 625 field) and draws the field from all
@@ -17,19 +19,24 @@ of its cells, each screen pixel showing the cell under it, so on a large screen 
 shown at close to its full resolution; Z turns on a lens that shows the cells under the mouse
 at 1:1. Faint lines mark the field's 5 x 5 top-level branches.
 
-In Unit Breaker the mouse steers the slate (to the cell), the wheel nudges it one cell, and a
+Every game has sound (synthesized in unitsound.py; F8 mutes), and gamepads steer like the arrow keys
+(unitpad.py). In Unit Breaker the mouse steers the slate (to the cell), the wheel nudges it one cell, and a
 click launches the ball.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import sys
+import traceback
 
 import numpy as np
 import pygame
 import unit_breaker
 import unit_chess
+import unit_hopper
+import unit_kart
 import unit_racer
 import unit_rally
 from unitgame import (
@@ -44,6 +51,9 @@ from unitgame import (
     font_file,
     load_records,
 )
+from unitpad import Gamepads
+from unitsound import Audio
+from unittouch import BACK, PAUSE, Button, Touch, dpad, from_touch, top
 
 COLS, ROWS = 80, 28                       # the terminal grid the games lay themselves out on
 LENS = 250                                # the zoom lens: cells shown at full resolution
@@ -65,8 +75,13 @@ GAMES = {  # module, new game, two lines for the chooser, whether held keys repe
               "every position a 125-cell Unit", "5 levels, Morphy, masters", False),
     # The racer runs its own loop in this window (unit_racer.play): no start, tick or draw.
     "racer": (unit_racer, None, "a 625 × 625 monitor Unit", "a race of road, not laps", True),
+    "hopper": (unit_hopper, lambda: unit_hopper.new_game(load_records(), True, screen=unit_hopper.TITLE),
+               "hop crystals, duck drones", "for when the network is down", True),
+    # Unit Kart, like the racer, runs its own loop (unit_kart.play).
+    "kart": (unit_kart, None, "a 3D kart race in ASCII or unipixels", "drifts, items", True),
 }
-ACCENTS = ("cyan", "magenta", "yellow", "green")
+ACCENTS = ("cyan", "magenta", "yellow", "green", "red", "blue")
+CARD, CARD_TOP = 2.7, 6.3                 # chooser: rows per game card, row of the first
 
 
 def shade(rgb, bold=False, dim=False, alpha=None):
@@ -89,6 +104,7 @@ class PygameScreen:
         self.cache = {}
         self.zoom, self.grid, self.last, self.sample, self.stride = False, None, None, None, None
         self.board_at, self.piece_font, self.label_font = None, None, None
+        self.targets = []                                 # (rect, key code) of tappable dialog lines
 
     # --- text -------------------------------------------------------------
     def _text(self, text, colour, bold, dim):
@@ -273,6 +289,13 @@ class PygameScreen:
             self.surface.blit(outline, rect.move(dx, dy))
         self.surface.blit(self.piece_font.render(glyph, True, body), rect)
 
+    def tap(self, pos):
+        """The key of the dialog line under a tap or a click, if any."""
+        for rect, code in self.targets:
+            if rect.collidepoint(pos):
+                return code
+        return None
+
     def click_px(self, pos):
         if not self.board_at:
             return None
@@ -297,8 +320,19 @@ class PygameScreen:
                         pygame.draw.rect(self.surface, rgb, px.inflate(-2, -3), border_radius=2)
 
     def dialog(self, top, title, items, colour="yellow", width=32):
+        """A box of lines; every line that starts with a key ("1  play White", "space  play",
+        "Q queen   R rook") can be tapped or clicked to press that key."""
         rows = [("", False), (title, True), ("", False)] + [(t, False) for t in items] + [("", False)]
         left = (WIDTH - width - 2) // 2
+        for i, text in enumerate(items):
+            keys = dialog_keys(text)
+            for start, end, code in keys:
+                x0 = (left + 5 + start) * self.cw
+                x1 = (left + 5 + end) * self.cw
+                if len(keys) == 1:                         # one key: the whole line is the target
+                    x0, x1 = (left + 2) * self.cw, (left + width) * self.cw
+                self.targets.append((pygame.Rect(x0 - self.cw, (top + 4 + i) * self.ch - self.ch // 4,
+                                                 x1 - x0 + 2 * self.cw, self.ch * 3 // 2), code))
         box = pygame.Rect(left * self.cw, top * self.ch, (width + 2) * self.cw, (len(rows) + 2) * self.ch)
         layer = pygame.Surface(box.size, pygame.SRCALPHA)
         layer.fill((8, 11, 20, 225))
@@ -310,6 +344,32 @@ class PygameScreen:
                 self.surface.blit(surf, (box.centerx - surf.get_width() // 2, (top + i) * self.ch + self.ch * 0.08))
             else:
                 self.put(top + i, left + 1, "    " + text)
+
+
+KEY_WORDS = {"space": 32, "enter": 10, "esc": 27, "←": 260, "→": 261, "↑": 259, "↓": 258}
+
+
+def dialog_keys(text: str) -> list:
+    """(start, end, key code) for each key a dialog line offers: its parts (split at three or
+    more spaces) that start with a key ("1", "Q", "space", "←"), the part's span shared out if it
+    starts with several ("← →")."""
+    out = []
+    for m in re.finditer(r"\S(?:.*?\S)?(?=\s{3,}|$)", text):
+        words = m.group().split()
+        keys = []
+        for word in words:
+            code = KEY_WORDS.get(word.lower())
+            if code is None and len(word) == 1 and word.isalnum():
+                code = ord(word.lower())
+            if code is None:
+                break
+            keys.append(code)
+        if not keys or len(keys) == len(words) and len(words) > 1 and not all(len(w) == 1 for w in words):
+            continue
+        span = (m.end() - m.start()) / len(keys)
+        for i, code in enumerate(keys):
+            out.append((int(m.start() + i * span), int(m.start() + (i + 1) * span), code))
+    return out
 
 
 def font_and_cell(target_ch: int = 24):
@@ -333,48 +393,105 @@ def key_codes(event) -> int | None:
     return None
 
 
-async def play(window, scr, clock, name: str, fps: int, frames: int | None = None, script=None) -> bool:
-    """Run one game until its menu quits (True) or the window closes (False)."""
+PAD_KEYS = {"up": 259, "down": 258, "left": 260, "right": 261}   # a pad's directions as arrow keys
+UNITS = ("U", "K_u", "u")
+TOUCH = {   # on-screen buttons per game (the racer and the kart lay out their own)
+    "rally": dpad(Button("a", "a", "GO", held=False, key="K_SPACE", char=" "), vertical_only=True)
+    + top(BACK, PAUSE, UNITS),
+    "breaker": dpad(Button("a", "a", "LAUNCH", held=False, key="K_SPACE", char=" "), horizontal_only=True)
+    + top(BACK, PAUSE, UNITS),
+    "chess": top(BACK, ("FLIP", "K_f", "f"), ("UNDO", "K_t", "t"), UNITS),
+    "hopper": [Button("a", "a", "JUMP"), Button("b", "b", "DUCK")] + top(BACK, PAUSE, UNITS),
+}
+TOUCH_HELD = {"up": 259, "down": 258, "left": 260, "right": 261, "a": 32, "b": 258}
+PAD_BUTTONS = {"a": {ord(" "), 10}, "start": {ord("p")}, "back": {27}}
+
+
+async def play(window, scr, clock, name: str, fps: int, frames: int | None = None, script=None,
+               audio: Audio | None = None, pads: Gamepads | None = None, touch: Touch | None = None) -> bool:
+    """Run one game until its menu quits (True) or the window closes (False). Each frame the
+    game's `sounds` (before, after) are played through `audio`; `pads` steer like the arrows;
+    `touch` puts buttons on the screen and turns taps into clicks."""
     module, start, _, _, held = GAMES[name]
     if start is None:                                      # a game with a loop of its own
-        return await module.play(pygame, window, frames=frames, autopilot=bool(script))
+        return await module.play(pygame, window, frames=frames, autopilot=bool(script), audio=audio, pads=pads,
+                                 touch=touch)
+    if touch:
+        touch.layout(TOUCH.get(name, []))
     game, frame = start(), 0
     mouse = hasattr(module, "pointer")                      # a game the mouse steers (Breaker)
+    hold_space = getattr(module, "HOLD_SPACE", False)       # a held space matters (Hopper's jump)
+    sounds = getattr(module, "sounds", None)
+    was = set()                                            # pad directions held last frame
+    def click(pos):
+        code = scr.tap(pos)
+        if code is None:
+            code = scr.click_px(pos)                       # a board square
+        if code is not None:
+            keys.add(code)
+        elif mouse and scr.to_units(pos[0]) is not None:
+            keys.add(ord(" "))                             # a click launches the ball
+
     while frames is None or frame < frames:
         keys = {module.EXACT} if held and hasattr(module, "EXACT") else set()
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return False
+            if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION, pygame.MOUSEWHEEL) and from_touch(event):
+                continue                                   # a touch: handled as one below
+            for action, value in touch.event(event) if touch else ():
+                if action == "tap":
+                    click(value)
+                elif action == "drag" and mouse:
+                    x = scr.to_units(value[0])
+                    if x is not None:
+                        keys.add(("pointer", x))
+            button = pads.event(event) if pads else None
+            if button:
+                keys |= PAD_BUTTONS[button]
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_z:
                     scr.zoom = not scr.zoom
+                    continue
+                if event.key == pygame.K_F8 and audio:
+                    audio.toggle()
                     continue
                 code = key_codes(event)
                 if code is not None:
                     keys.add(code)
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                code = scr.click_px(event.pos)                 # a board square clicked
-                if code is not None:
-                    keys.add(code)
-                elif mouse and scr.to_units(event.pos[0]) is not None:
-                    keys.add(ord(" "))                         # a click launches the ball
+                click(event.pos)
             if mouse and event.type == pygame.MOUSEMOTION:
                 x = scr.to_units(event.pos[0])
                 if x is not None:
                     keys.add(("pointer", x))
             if mouse and event.type == pygame.MOUSEWHEEL:
                 keys.add(("nudge", event.y - event.x))         # one cell per notch
+        directions = pads.held() if pads else set()
         if held:
             pressed = pygame.key.get_pressed()
             keys |= {code for key, code in HELD.items() if pressed[key]}   # held keys move every frame
+            keys |= {PAD_KEYS[d] for d in directions}
+            if hold_space and (pressed[pygame.K_SPACE] or (pads and pads.button_held())):
+                keys.add(ord(" "))
+            if touch:
+                keys |= {TOUCH_HELD[n] for n in touch.held() if n in TOUCH_HELD}
+        else:
+            keys |= {PAD_KEYS[d] for d in directions - was}               # a pad tap: one key
+        was = directions
         if script:
             keys |= script.get(frame, set())
-        game = module.tick(game, keys)
+        before, game = game, module.tick(game, keys)
         if game is None:
             return True
+        if audio and sounds:
+            audio.play(*sounds(before, game))
         window.fill(BACKGROUND)
+        scr.targets = []
         module.draw(scr, game)
         scr.lens()
+        if touch:
+            touch.draw()
         pygame.display.flip()
         clock.tick(fps)
         await asyncio.sleep(0)                             # a browser draws between frames
@@ -382,23 +499,61 @@ async def play(window, scr, clock, name: str, fps: int, frames: int | None = Non
     return True
 
 
-async def chooser(window, scr, clock) -> str | None:
+async def chooser(window, scr, clock, audio: Audio | None = None, pads: Gamepads | None = None,
+                  selected: int = 0, touch: Touch | None = None) -> str | None:
+    """Pick a game: its number, a click, or ↑/↓ (or a pad) and Enter (or A)."""
     names = list(GAMES)
+    was = set()
+
+    def move(step):
+        nonlocal selected
+        selected = (selected + step) % len(names)
+        if audio:
+            audio.play("wall")
+
     while True:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return None
+            if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION) and from_touch(event):
+                continue                                   # a touch: handled as one below
+            for action, value in touch.event(event) if touch else ():
+                if action == "tap":
+                    row = value[1] / scr.ch
+                    for i, name in enumerate(names):
+                        if CARD_TOP + CARD * i <= row < CARD_TOP + CARD * (i + 1):
+                            return name
+            button = pads.event(event) if pads else None
+            if button == "a":
+                return names[selected]
             if event.type == pygame.KEYDOWN:
                 if event.key in (pygame.K_q, pygame.K_ESCAPE) and not WEB:   # a web page stays open
                     return None
+                if event.key == pygame.K_F8 and audio:
+                    audio.toggle()
+                if event.key in (pygame.K_UP, pygame.K_w, pygame.K_LEFT, pygame.K_a):
+                    move(-1)
+                if event.key in (pygame.K_DOWN, pygame.K_s, pygame.K_RIGHT, pygame.K_d):
+                    move(1)
+                if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                    return names[selected]
                 for i, name in enumerate(names):
                     if event.unicode == str(i + 1):
                         return name
             if event.type == pygame.MOUSEBUTTONDOWN:
                 row = event.pos[1] // scr.ch
                 for i, name in enumerate(names):
-                    if 7 + 3.5 * i <= row < 10 + 3.5 * i:
+                    if CARD_TOP + CARD * i <= row < CARD_TOP + CARD * (i + 1):
                         return name
+            if event.type == pygame.MOUSEMOTION:
+                row = event.pos[1] / scr.ch
+                for i in range(len(names)):
+                    if CARD_TOP + CARD * i <= row < CARD_TOP + CARD * (i + 1) - 0.4 and i != selected:
+                        selected = i
+        directions = pads.held() if pads else set()
+        for d in directions - was:
+            move(-1 if d in ("up", "left") else 1)
+        was = directions
         window.fill(BACKGROUND)
         middle = lambda text: (COLS - len(text)) / 2  # noqa: E731
         title, sub = "U N I T   A R C A D E", "games whose every frame is a Unit"
@@ -406,17 +561,21 @@ async def chooser(window, scr, clock) -> str | None:
         scr.put(5, middle(sub), sub, None, dim=True)
         for i, name in enumerate(names):
             _, _, line, extra, _ = GAMES[name]
-            y = 7 + 3.5 * i
-            box = pygame.Rect(9 * scr.cw, y * scr.ch, 62 * scr.cw, int(3 * scr.ch))
-            hover = box.collidepoint(pygame.mouse.get_pos())
-            pygame.draw.rect(window, FIELD if not hover else (24, 33, 58), box, border_radius=10)
-            pygame.draw.rect(window, PALETTE[ACCENTS[i]], box, 2, border_radius=10)
-            scr.put(y + 0.4, 12, f"{i + 1}", "yellow", True)
-            scr.put(y + 0.4, 16, f"Unit {name.capitalize()}", ACCENTS[i], True)
-            scr.put(y + 1.4, 16, f"{line} · {extra}")
-        for row, text in ((22, f"1-{len(names)} or click to play" + ("" if WEB else " · Q quits")),
-                          (23, "W/S ↑/↓ ←/→ A/D move · P pause · U Units"),
-                          (24, "Breaker: mouse steers, wheel nudges a cell · Z: a 1:1 lens")):
+            y = CARD_TOP + CARD * i
+            box = pygame.Rect(9 * scr.cw, y * scr.ch, 62 * scr.cw, int((CARD - 0.4) * scr.ch))
+            chosen = i == selected
+            pygame.draw.rect(window, FIELD if not chosen else (24, 33, 58), box, border_radius=10)
+            pygame.draw.rect(window, PALETTE[ACCENTS[i]], box, 4 if chosen else 2, border_radius=10)
+            if chosen:
+                scr.put(y + 0.35, 10, "▶", ACCENTS[i], True)
+            scr.put(y + 0.35, 12, f"{i + 1}", "yellow", True)
+            scr.put(y + 0.35, 16, f"Unit {name.capitalize()}", ACCENTS[i], True)
+            scr.put(y + 1.35, 16, f"{line} · {extra}")
+        sound = "" if not audio or not audio.sounds else " · F8 sound " + ("off" if audio.muted else "on")
+        for row, text in ((23, f"↑/↓ Enter, 1-{len(names)} or click to play" + ("" if WEB else " · Q quits")),
+                          (24, "W/S ↑/↓ ←/→ A/D move · P pause · U Units · gamepads work too"),
+                          (25, "Breaker: mouse steers, wheel nudges a cell · Hopper: space jumps"),
+                          (26, "Z: a 1:1 lens" + sound)):
             scr.put(row, middle(text), text, "blue")
         pygame.display.flip()
         clock.tick(30)
@@ -427,7 +586,7 @@ WEB_CELL = 25                             # in a browser: a 1000 x 700 canvas, w
 
 
 async def arcade(game: str | None = None, cell: int | None = None, fps: int = 30,
-                 screenshot: str | None = None):
+                 screenshot: str | None = None, touch_shown: bool = False):
     """The arcade: the chooser, then each game, until the chooser quits. An async loop, so that
     the same code runs on the desktop (asyncio.run) and in a browser (pygbag)."""
     pygame.init()
@@ -435,17 +594,24 @@ async def arcade(game: str | None = None, cell: int | None = None, fps: int = 30
     window = pygame.display.set_mode((COLS * cw, ROWS * ch))
     pygame.display.set_caption("Unit Arcade")
     scr, clock = PygameScreen(window, cw, ch, font_path), pygame.time.Clock()
+    audio, pads = Audio(pygame), Gamepads(pygame)
+    touch = Touch(pygame, window, shown=touch_shown)
     if screenshot:                          # e.g. --screenshot out.png breaker
         await play(window, scr, clock, game or "breaker", 1000, frames=240,
-                   script={10: {ord(" ")}, 11: {ord(" ")}, 60: {ord("u")}})
+                   script={10: {ord(" ")}, 11: {ord(" ")}, 60: {ord("u")}}, audio=audio, pads=pads, touch=touch)
         pygame.image.save(window, screenshot)
         return
-    choice = game
+    choice, last = game, 0
     while True:
-        choice = choice or await chooser(window, scr, clock)
-        if choice is None or not await play(window, scr, clock, choice, fps):
+        choice = choice or await chooser(window, scr, clock, audio, pads, last, touch)
+        if choice is None:
             break
-        choice = None
+        try:
+            if not await play(window, scr, clock, choice, fps, audio=audio, pads=pads, touch=touch):
+                break
+        except Exception:                                  # one game failing must not end the arcade
+            traceback.print_exc()
+        last, choice = list(GAMES).index(choice), None
     pygame.quit()
 
 
@@ -456,8 +622,9 @@ def main(argv=None):
     p.add_argument("--cell", type=int, help="pixels per game unit (25 shows the field 625 x 625); "
                    "default: as large as the screen allows")
     p.add_argument("--screenshot", help="run a short scripted session and save a picture (testing)")
+    p.add_argument("--touch", action="store_true", help="show the touch buttons from the start")
     args = p.parse_args(argv)
-    asyncio.run(arcade(args.game, args.cell, args.fps, args.screenshot))
+    asyncio.run(arcade(args.game, args.cell, args.fps, args.screenshot, args.touch))
     if not args.screenshot:
         sys.exit(0)
 

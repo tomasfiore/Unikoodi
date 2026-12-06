@@ -16,10 +16,14 @@ EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 sys.path.insert(0, str(EXAMPLES))
 
 import unit_breaker  # noqa: E402
+import unit_chess  # noqa: E402
 import unit_cubes  # noqa: E402
+import unit_hopper  # noqa: E402
+import unit_kart  # noqa: E402
 import unit_racer  # noqa: E402
 import unit_rally  # noqa: E402
 import unitgame  # noqa: E402
+import unitsound  # noqa: E402
 
 from unikoodi import Unit  # noqa: E402
 
@@ -177,6 +181,327 @@ class BreakerTests(unittest.TestCase):
         self.assertEqual(unitgame.RECORDS.get(unitgame.load_records(), "breaker_score"), 99)
         self.assertTrue(os.path.exists(unitgame.RECORDS_PATH))
 
+
+
+class HopperTests(unittest.TestCase):
+    def setUp(self):
+        random.seed(2)
+
+    def place(self, o, kind, x):
+        h = unit_hopper
+        return h.OBSTACLES.set(o, x0=round((x + h.OFFSET) * unitgame.SCALE), kind0=kind)
+
+    def test_a_hop_rises_and_lands(self):
+        h = unit_hopper
+        s, o, records = h.new_game(unitgame.RECORDS.new())
+        s, o, records = h.tick((s, o, records), {ord(" ")})
+        heights = [h.get(s, "feet")]
+        for _ in range(60):
+            s, o, records = h.tick((s, o, records), set())
+            heights.append(h.get(s, "feet"))
+        self.assertLess(min(heights), h.GROUND - 4)              # a hop clears four game units
+        self.assertEqual(heights[-1], h.GROUND)                  # and comes back down
+        self.assertEqual(h.get(s, "screen"), h.PLAYING)
+
+    def test_crystals_must_be_hopped_and_high_drones_ducked(self):
+        h = unit_hopper
+        s, o, records = h.new_game(unitgame.RECORDS.new())
+        hit, _ = h.physics(s, self.place(o, h.CRYSTAL, h.HOP_X + 1.0))
+        self.assertEqual(h.get(hit, "screen"), h.OVER)
+        drone = self.place(o, h.HIGH_DRONE, h.HOP_X + 0.5)
+        standing, _ = h.physics(s, drone)
+        self.assertEqual(h.get(standing, "screen"), h.OVER)
+        ducked, _ = h.physics(h.player(s, {258, h.EXACT}), drone)   # ↓ held: under it
+        self.assertEqual(h.get(ducked, "screen"), h.PLAYING)
+        low = self.place(o, h.LOW_DRONE, h.HOP_X + 0.5)
+        ducked_low, _ = h.physics(h.player(s, {258, h.EXACT}), low)  # too low to duck under
+        self.assertEqual(h.get(ducked_low, "screen"), h.OVER)
+
+    def test_the_computer_runs_far_and_the_plain_speeds_up(self):
+        h = unit_hopper
+        s, o, _ = h.new_game(None, auto=True)
+        kinds = set()
+        for _ in range(4000):
+            s, o = h.physics(h.computer(s, o), o)
+            kinds |= {k for _, _, k in h.obstacles(o)}
+            self.assertEqual(h.get(s, "screen"), h.PLAYING)
+        self.assertGreater(h.score(s), h.DUCKERS_FROM)
+        self.assertEqual(kinds, set(h.BOXES))                    # every kind came along
+        self.assertGreater(h.speed_for(s), h.MIN_SPEED)
+
+    def test_frame_is_a_field_unit_and_record_is_saved(self):
+        hop = unit_hopper
+        s, o, records = hop.new_game(unitgame.RECORDS.new())
+        o = self.place(o, hop.TALL, 12.0)
+        field = hop.draw_field(s, o)
+        self.assertEqual((field.depth(), len(field)), (10, unitgame.CELLS))
+        self.assertTrue({"B", "K", "h", "G"} <= set(field.text))
+        s = hop.put(s, dist=77 * unitgame.SCALE)
+        s, o, records = hop.tick((s, self.place(o, hop.CRYSTAL, hop.HOP_X + 1.0), records), set())
+        self.assertTrue(hop.get(s, "new_best"))
+        self.assertEqual(unitgame.RECORDS.get(unitgame.load_records(), "hopper_best"), 77)
+
+
+class SoundTests(unittest.TestCase):
+    """Each game names its sounds by comparing two frames; every name is in the library."""
+
+    def setUp(self):
+        random.seed(3)
+        self.library = set(unitsound._library())
+
+    def check(self, names, *expected):
+        self.assertTrue(set(names) <= self.library, names)
+        for name in expected:
+            self.assertIn(name, names)
+
+    def test_library_is_clean_audio(self):
+        for name, wave in unitsound._library().items():
+            self.assertTrue(numpy.isfinite(wave).all(), name)
+            self.assertLessEqual(numpy.abs(wave).max(), 1.0, name)
+            self.assertLess(wave.size, unitsound.RATE * 1.5, name)
+
+    def test_breaker_bricks_and_lives(self):
+        b = unit_breaker
+        s, _, sparks, records = b.new_game(unitgame.RECORDS.new())
+        s = b.put(s, stuck=False, ball_x=12.0, ball_y=6.5, vx=0.0, vy=-0.5)
+        blocks = Unit.from_values([0] * 125).with_value(b.block_path(10, 5), 2)
+        before = (s, blocks, sparks, records)
+        after = b.tick(before, set())
+        after = b.tick(after, set()) if after[1] == blocks else after
+        self.check(b.sounds(before, after), "brick")
+        dying = (b.put(s, ball_y=24.8, vy=0.5, slate=15.0, lives=2), blocks, sparks, records)
+        self.check(b.sounds(dying, b.tick(dying, set())), "life")
+
+    def test_hopper_jump_and_bonk(self):
+        h = unit_hopper
+        game = h.new_game(unitgame.RECORDS.new())
+        hopped = h.tick(game, {ord(" ")})
+        self.check(h.sounds(game, hopped), "jump")
+        o = h.OBSTACLES.set(game[1], x0=round((h.HOP_X + 1 + h.OFFSET) * unitgame.SCALE), kind0=h.CRYSTAL)
+        crashing = (game[0], o, game[2])
+        self.check(h.sounds(crashing, h.tick(crashing, set())), "crash")
+        title = h.new_game(None, True, screen=h.TITLE)                 # the menu's demo is silent
+        self.assertEqual(h.sounds(title, h.tick(title, set())), [])
+
+    def test_rally_and_chess(self):
+        r = unit_rally
+        s = r.new_match(1, 3)
+        game = (r.put(s, wait=0, ball_x=12.0, ball_y=0.2, vx=0.1, vy=-0.6), unitgame.RECORDS.new())
+        self.check(r.sounds(game, r.tick(game, set())), "wall")
+        c = unit_chess
+        g = c.new_game(unitgame.RECORDS.new(), mode=3, screen=c.PLAYING)
+        moved = c.apply(g, next(m for m in c.legal_moves(g.pos) if c.san(g.pos, m) == "e4"))
+        self.check(c.sounds(g, moved), "move")
+
+    def test_racer_countdown_and_start(self):
+        game = unit_racer.Racer(1, lengths=1)
+        names = []
+        for _ in range(4 * unit_racer.FPS):
+            before = unit_racer.snapshot(game)
+            game.step(set(), autopilot=True)
+            names += unit_racer.sounds(before, unit_racer.snapshot(game))
+        self.assertEqual(names[:3], ["beep", "beep", "go"])
+        self.check(names)
+
+
+class HopperFeelTests(unittest.TestCase):
+    def test_a_tap_is_a_short_hop_and_a_hold_a_full_one(self):
+        h = unit_hopper
+        peaks = []
+        for held_frames in (1, 30):
+            s, o, records = h.new_game(unitgame.RECORDS.new())
+            top = h.GROUND
+            for frame in range(60):
+                keys = {h.EXACT} | ({ord(" ")} if frame < held_frames else set())
+                s, o, records = h.tick((s, o, records), keys)
+                top = min(top, h.get(s, "feet"))
+            peaks.append(h.GROUND - top)
+        self.assertLess(peaks[0], 2.0)
+        self.assertGreater(peaks[1], 4.5)
+
+    def test_a_held_key_does_not_restart_after_a_bonk(self):
+        h = unit_hopper
+        s, o, records = h.new_game(unitgame.RECORDS.new())
+        o = h.OBSTACLES.set(o, x0=round((h.HOP_X + 1 + h.OFFSET) * unitgame.SCALE), kind0=h.CRYSTAL)
+        game = h.tick((s, o, records), set())
+        self.assertEqual(h.get(game[0], "screen"), h.OVER)
+        for _ in range(60):                                            # space held all along
+            game = h.tick(game, {h.EXACT, ord(" ")})
+        self.assertEqual(h.get(game[0], "screen"), h.OVER)
+        for _ in range(2):                                             # let go, then press
+            game = h.tick(game, {h.EXACT})
+        game = h.tick(game, {h.EXACT, ord(" ")})
+        self.assertEqual(h.get(game[0], "screen"), h.PLAYING)
+
+    def test_rally_starts_on_enter(self):
+        s = unit_rally.new_match(0, 3, screen=unit_rally.TITLE)
+        s, _ = unit_rally.tick((s, unitgame.RECORDS.new()), {10})
+        self.assertEqual(unit_rally.get(s, "screen"), unit_rally.PLAYING)
+        self.assertEqual(unit_rally.get(s, "players"), 1)
+
+
+class KartTests(unittest.TestCase):
+    """Unit Kart: the 3D engine, its two screens and a race."""
+
+    def setUp(self):
+        random.seed(4)
+
+    def test_fixed_fields_keep_their_precision_and_start_at_zero(self):
+        layout = unitgame.Layout(x=("fixed", 7, 0.01, 0.0), v=("fixed", 5, 0.02, -15.0), lap="int")
+        unit = layout.new(x=312.345, lap=2)
+        self.assertAlmostEqual(layout.get(unit, "x"), 312.35, places=6)
+        self.assertEqual(layout.get(unit, "v"), 0.0)                 # not -15: zero is in range
+        unit = layout.set(unit, v=-3.21)
+        self.assertAlmostEqual(layout.get(unit, "v"), -3.2, places=6)          # to the 0.02 step
+
+    def test_circuits_are_closed_loops_with_their_features(self):
+        k = unit_kart
+        for i in range(len(k.TRACKS)):
+            w = k.world(i)
+            self.assertEqual((w.track.depth(), len(w.track)), (8, 625 * 625))
+            gaps = numpy.linalg.norm(numpy.diff(numpy.vstack([w.line, w.line[:1]]), axis=0), axis=1)
+            self.assertLess(gaps.max(), 1.5)                              # one point a metre, closed
+            surfaces = set(numpy.unique(w.surface).tobytes().decode("ascii"))
+            self.assertTrue(set("rkfbjw") <= surfaces, (i, surfaces))
+            self.assertIn("gate", [kind for kind, *_ in w.objects])
+            self.assertEqual(len(w.boxes), 12)
+
+    def drive(self, race, held, frames):
+        for _ in range(frames):
+            race.step(held)
+        return unit_kart.KART.read(race.karts[0])
+
+    def test_driving_drifting_and_the_ramp(self):
+        k = unit_kart
+        race = k.Race(0, "normal", seed=2)
+        start = self.drive(race, set(), 3 * k.FPS + 45)                  # the countdown: still
+        self.assertEqual(start["speed"], 0.0)
+        fast = self.drive(race, {"accel"}, 3 * k.FPS)                    # down the start straight
+        self.assertIn(race.w.surface_at(fast["x"], fast["y"]), k.ROAD)
+        self.assertGreater(fast["speed"], 0.65 * k.CLASSES["normal"])
+        self.drive(race, {"accel", "drift", "left"}, 60)                  # hop, drift, charge
+        drifting = k.KART.read(race.karts[0])
+        self.assertTrue(drifting["drift"] or drifting["boost"])
+        released = self.drive(race, {"accel"}, 1)
+        self.assertGreater(released["boost"], 0)                          # the mini-turbo
+        w = race.w
+        ramp = next(i for i in range(w.n) if w.surface_at(*w.point(i)[:2]) == "j")
+        x, y, ang = w.point(ramp - 12)
+        race.karts[0] = k.KART.set(race.karts[0], x=x, y=y, heading=ang % k.TAU, speed=12.0, station=ramp - 12)
+        heights, fell = [], False
+        for _ in range(60):
+            state = self.drive(race, {"accel"}, 1)
+            heights.append(state["z"])
+            fell |= state["fall"] > 0
+        self.assertGreater(max(heights), 1.0)                             # airborne over the creek
+        self.assertFalse(fell)
+
+    def test_an_orb_spins_the_kart_ahead(self):
+        k = unit_kart
+        race = k.Race(0, "normal", seed=2)
+        self.drive(race, set(), 3 * k.FPS + 46)
+        me = k.KART.read(race.karts[0])
+        x, y, ang = race.w.point(me["station"] + 25)
+        race.karts[1] = k.KART.set(race.karts[1], x=x, y=y, heading=ang % k.TAU, speed=0.0,
+                                   station=(me["station"] + 25) % race.w.n)
+        race.karts[0] = k.KART.set(race.karts[0], item=k.ORB_ITEM)
+        race.autopilot = False
+        spun = False                                  # the first kart in the orb's path spins
+        for frame in range(60):
+            race.step({"item"} if frame == 0 else set())
+            spun |= any(k.KART.get(kart, "spin") > 0 for kart in race.karts[1:])
+        self.assertTrue(spun)
+        self.assertEqual(k.KART.get(race.karts[0], "spin"), 0)       # never its thrower
+
+    def test_both_screens_are_units(self):
+        k = unit_kart
+        race = k.Race(1, "normal", seed=2, autopilot=True)
+        for _ in range(200):
+            race.step()
+        ascii_screen = race.render("ascii", 80, 30, 0.5)
+        self.assertEqual(len(ascii_screen["glyphs"]), 80 * 30)
+        self.assertTrue(all(32 <= ord(c) < 127 for c in ascii_screen["glyphs"].text))
+        for name in ("fg", "bg"):
+            codes = k.unit_codes(ascii_screen[name])
+            self.assertTrue((codes >= 0).all() and (codes < len(k.PALETTE)).all())
+        pixels = race.render("unipixel", 96, 60, 1.0)
+        codes = k.unit_codes(pixels["codes"])
+        self.assertEqual(len(codes), 96 * 60)
+        self.assertTrue((codes < len(k.UNIPALETTE)).all())
+        opacities = set((codes % k.OPACITIES).tolist())
+        self.assertGreater(len(opacities), 1)                             # haze and sparks are see-through
+        self.assertIsInstance(k.UNIPALETTE.value_at(int(codes[0])), unitgame.Unit.__mro__[0] and object)
+
+    def test_countdown_sounds_and_a_whole_race(self):
+        k = unit_kart
+        saved = k.LAPS
+        k.LAPS = 1
+        try:
+            race = k.Race(0, "normal", seed=3, autopilot=True)
+            names = []
+            while race.phase() != k.RESULTS:
+                before = k.snapshot(race)
+                race.step()
+                names += k.sounds(before, k.snapshot(race))
+                self.assertLess(k.RACE.get(race.race, "clock"), 150 * k.FPS)
+            self.assertEqual(names[:4], ["beep", "beep", "beep", "go"])
+            finished = [k.KART.get(kart, "finish") for kart in race.karts]
+            self.assertGreaterEqual(sum(1 for f in finished if f), 4)
+        finally:
+            k.LAPS = saved
+
+
+class TouchTests(unittest.TestCase):
+    """Phone play: dialog lines as tap targets, and the on-screen buttons."""
+
+    def setUp(self):
+        try:
+            os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+            import pygame
+        except ImportError:
+            self.skipTest("pygame is not installed")
+        import unit_arcade
+        import unittouch
+        self.pg, self.arcade, self.touch = pygame, unit_arcade, unittouch
+        pygame.display.init()
+        self.surface = pygame.display.set_mode((1000, 700))
+
+    def test_dialog_lines_offer_their_keys(self):
+        keys = self.arcade.dialog_keys
+        self.assertEqual([c for *_, c in keys("1     play White")], [ord("1")])
+        self.assertEqual([c for *_, c in keys("space play")], [32])
+        self.assertEqual([c for *_, c in keys("Q queen   R rook")], [ord("q"), ord("r")])
+        self.assertEqual([c for *_, c in keys("← →   ●●●○○")], [260, 261])
+        self.assertEqual(keys("record 33"), [])
+
+    def finger(self, kind, fid, spot=None, xy=None):
+        w, h = self.surface.get_size()
+        if spot:
+            right, bottom, across, down, _ = self.touch.SPOTS[spot]
+            r = min(w, h) * self.touch.PAD
+            x = w - across * r if right else across * r
+            y = h - down * r if bottom else down * r
+            xy = (x / w, y / h)
+        return self.pg.event.Event(kind, x=xy[0], y=xy[1], finger_id=fid, touch_id=0, dx=0, dy=0, pressure=1)
+
+    def test_buttons_hold_slide_type_and_taps_pass_through(self):
+        pg, ut = self.pg, self.touch
+        t = ut.Touch(pg, self.surface)
+        t.layout(ut.dpad(ut.Button("a", "a", "GO", held=False, key="K_SPACE", char=" ")) + ut.top(ut.BACK))
+        self.assertFalse(t.shown)                                     # no buttons until a touch
+        pg.event.clear()
+        self.assertEqual(t.event(self.finger(pg.FINGERDOWN, 1, "left")), [("press", "left")])
+        self.assertTrue(t.shown)
+        self.assertEqual(t.held(), {"left"})
+        t.event(self.finger(pg.FINGERMOTION, 1, "up"))                # sliding over the D-pad
+        self.assertEqual(t.held(), {"up"})
+        t.event(self.finger(pg.FINGERDOWN, 2, "a"))                   # a second finger: a key, typed
+        typed = [e.key for e in pg.event.get() if e.type == pg.KEYDOWN]
+        self.assertEqual(typed, [pg.K_SPACE])
+        self.assertEqual(t.held(), {"up"})
+        self.assertEqual(t.event(self.finger(pg.FINGERDOWN, 3, xy=(0.5, 0.4))), [("tap", (500.0, 280.0))])
+        t.event(self.finger(pg.FINGERUP, 1, "up"))
+        self.assertEqual(t.held(), set())
 
 
 class RacerTests(unittest.TestCase):

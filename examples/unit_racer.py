@@ -827,11 +827,62 @@ class Window:
         ])
 
 
+def snapshot(game: Racer) -> dict:
+    """What the sounds are made from: the race phase, the countdown light, the people's laps and
+    places, and whether one of them is touching another car."""
+    r = RACE.read(game.race)
+    people = range(game.players)
+    cars = [car_values(c) for c in game.cars]
+    touching = any(math.hypot(cars[i]["x"] - c["x"], cars[i]["y"] - c["y"]) < 14
+                   for i in people for j, c in enumerate(cars) if j != i)
+    return {"phase": r["phase"], "light": min(3, 1 + r["countdown"] // FPS),
+            "laps": [cars[i]["lap"] for i in people], "places": [game.place(i + 1) for i in people],
+            "touching": touching}
+
+
+def sounds(a: dict, b: dict) -> list:
+    """The sounds one frame calls for (see unitsound.py)."""
+    if b["phase"] == 0:
+        return ["beep"] if b["light"] < a["light"] else []
+    if a["phase"] == 0:
+        return ["go"]
+    out = []
+    if b["phase"] >= 2 and a["phase"] < 2:
+        out.append("win" if 1 in b["places"] else "end")
+    elif any(lb > la for la, lb in zip(a["laps"], b["laps"])):
+        out.append("lap")
+    if b["phase"] == 1 and any(pb < pa for pa, pb in zip(a["places"], b["places"])):
+        out.append("pass")
+    if b["touching"] and not a["touching"]:
+        out.append("bump")
+    return out
+
+
+def _touch_layouts():
+    from unittouch import BACK, PAUSE, Button, dpad, top
+    race = [Button("left", "steer_left", "<"), Button("right", "steer_right", ">"),
+            Button("up", "a", "GAS"), Button("down", "b", "BRAKE")] + top(BACK, PAUSE, ("NEW", "K_n", "n"),
+                                                                       ("U", "K_u", "u"))
+    menu = dpad(Button("go", "a", "GO", held=False, key="K_RETURN", char="\r"),
+                Button("players", "b", "1P/2P", held=False), horizontal_only=True, keys=True) + top(BACK)
+    return race, menu
+
+
 async def play(pygame, surface=None, seed: int = 1, lengths: int = LENGTHS, frames: int | None = None,
-         autopilot: bool = False, players: int | None = None, difficulty: str = "normal") -> bool:
+         autopilot: bool = False, players: int | None = None, difficulty: str = "normal",
+         audio=None, pads=None, touch=None) -> bool:
     """Race until Esc (True) or until the window is closed (False). With `surface`, draw into
     that window (the arcade's); `frames` stops after that many frames (screenshots, tests).
-    Without `players`, a menu first asks for the players and the difficulty."""
+    Without `players`, a menu first asks for the players and the difficulty. `audio` plays the
+    race's sounds (F8 mutes) and `pads` drive: the first pad is player 1, the second player 2."""
+    if audio is None or pads is None:
+        from unitpad import Gamepads
+        from unitsound import Audio
+        audio, pads = audio or Audio(pygame), pads or Gamepads(pygame)
+    if touch is None:
+        from unittouch import Touch
+        touch = Touch(pygame, surface or pygame.display.get_surface())
+    touch_race, touch_menu = _touch_layouts()
     menu = players is None
     players = players or 1
     game = Racer(seed, lengths, players, difficulty)
@@ -846,13 +897,29 @@ async def play(pygame, surface=None, seed: int = 1, lengths: int = LENGTHS, fram
         win.game = game = Racer(game.seed if seed_ is None else seed_, lengths, players, difficulty)
 
     while frames is None or frame < frames:
+        touch.layout(touch_menu if menu else touch_race)
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return False
+            for action, value in touch.event(event):
+                if action == "press" and value == "players" and menu:
+                    players = 2 if players == 1 else 1
+                    new()
+            button = pads.event(event)
+            if button == "back":
+                return True
+            if button == "start" and not menu:
+                paused = not paused
+            if button == "a" and menu:
+                menu = False
+                new()
             if event.type != pygame.KEYDOWN:
                 continue
             if event.key in (pygame.K_ESCAPE, pygame.K_q):
                 return True
+            if event.key == pygame.K_F8:
+                audio.toggle()
+                continue
             if menu:                                   # choosing players and difficulty
                 if event.key in (pygame.K_1, pygame.K_KP1, pygame.K_2, pygame.K_KP2):
                     players = 2 if event.key in (pygame.K_2, pygame.K_KP2) else 1
@@ -883,12 +950,18 @@ async def play(pygame, surface=None, seed: int = 1, lengths: int = LENGTHS, fram
             pressed = pygame.key.get_pressed()
             held1 = {name for name, ks in keys1.items() if any(pressed[k] for k in ks)}
             held2 = {name for name, ks in keys2.items() if any(pressed[k] for k in ks)}
-            if players == 1:                           # alone, both sets of keys drive
-                held1, held2 = held1 | held2, set()
+            held1 |= touch.held()                      # on a touch screen, player 1's buttons
+            if players == 1:                           # alone, both sets of keys (and any pad) drive
+                held1, held2 = held1 | held2 | pads.held(), set()
+            else:
+                held1, held2 = held1 | pads.held(0), held2 | pads.held(1)
             if not paused:
+                before = snapshot(game)
                 game.step(held1, autopilot, held2)
+                audio.play(*sounds(before, snapshot(game)))
                 win.records = game.record(win.records)
             win.draw(autopilot, paused)
+        touch.draw()
         pygame.display.flip()
         frame += 1
         clock.tick(FPS)

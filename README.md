@@ -260,6 +260,17 @@ python examples/unit_racer.py --players 2 --difficulty hard   # P1 arrows, P2 WA
 python examples/unit_racer.py --lengths 2                     # a shorter race: two lengths of road
 ```
 
+**Unit Hopper** ([`examples/unit_hopper.py`](examples/unit_hopper.py)) is an endless runner for
+when the network is down: a little cube hops crystals and ducks drones on a plain that keeps
+getting faster. Its state (height, vertical speed, distance run in field cells) and its four
+obstacle slots are Units, and every frame is a depth-10 field Unit with hills and clouds
+drifting behind at their own speeds. Space, ↑ or W jumps; ↓ or S ducks.
+
+```bash
+python examples/unit_hopper.py         # a menu: play, or watch the computer
+python examples/unit_arcade.py hopper  # in the arcade window
+```
+
 The arcade window sizes itself to the screen and draws the field from its cells: at 625 × 625
 it shows every fifth cell each way (a stride over the Unit's text), larger it reads the cell
 under each pixel, and `Z` opens a lens on the cells under the mouse at full resolution. A
@@ -267,6 +278,40 @@ cell's index in the Unit is a row part plus a column part, so frames are drawn s
 into Unit order in a few milliseconds. In Unit Breaker the slate moves to the cell (1/3125 of
 the field): the mouse steers it, the wheel nudges it one cell, and a tap of an arrow key moves
 it one cell, faster the longer the key is held.
+
+**Unit Kart** ([`examples/unit_kart.py`](examples/unit_kart.py)) is a kart race seen from just
+behind your kart, drawn on a screen of ASCII characters, with a 3D engine underneath. Karts,
+item boxes, trees, tyre walls and the start gate are models made of boxes, placed in metres; the
+camera is a real camera, and every cell of the screen casts a ray: one that meets the ground
+plane reads the track's surface where it lands (the sweep of the road to the horizon), one that
+meets a model is shaded by the face it hits, and a depth buffer keeps the nearest. Ramps throw
+karts into the air over a creek, with their shadows left on the ground. Six drivers race three
+laps on three circuits (a meadow, desert dunes, a frozen line with ice); Space hops, and held
+through a turn it drifts, charging a mini-turbo; item boxes give a Turbo, an Orb that runs along
+the track to the kart ahead, or a Slick to drop behind.
+
+The same engine draws a second screen, of **unipixels**: every cell a colour and an opacity,
+painted like an LED panel and laid over the previous frame at its opacity, so the haze, sparks
+and flames are see-through and leave a glow. Each frame is a set of Units (the characters and
+their foreground and background colour codes, or one code per unipixel), and the codes index
+palette Units of `Colour` cells: 240 colours, and for unipixels each of them at eight opacities.
+A kart's state is a Unit too, its position seven base-5 digits per axis in centimetres
+(`Layout`'s fixed-point fields). `V` changes the view (behind, the driver's seat, high), `T` the
+screen.
+
+```bash
+python examples/unit_kart.py                     # a menu over a race the computer drives
+python examples/unit_kart.py --screen unipixel --track 2
+python examples/unit_kart.py --demo              # a computer race, printed as ASCII frames
+```
+
+**Sound and gamepads.** Every game in the arcade has sound effects, all synthesized in
+[`examples/unitsound.py`](examples/unitsound.py) from tones, sweeps and noise (there are no sound
+files). The games themselves stay silent: each names the sounds a frame calls for by comparing the
+game before and after it (`sounds(before, after)`), and the arcade plays them; F8 mutes. Gamepads
+([`examples/unitpad.py`](examples/unitpad.py)) steer like the arrow keys, A acts as space or Enter,
+Start pauses and Back returns to the menu; in Unit Racer a second pad drives player 2. The chooser
+takes ↑/↓ and Enter as well as numbers and clicks.
 
 **In a web browser.** The arcade also runs as a web page, built with
 [pygbag](https://pygame-web.github.io/) (pygame-ce and Python compiled to WebAssembly). The
@@ -282,6 +327,16 @@ Upload the files in `build/unit-arcade/` to a folder of any static web host (for
 `https://example.org/arcade/`). The page loads the Python runtime, numpy and pygame-ce from
 pygbag's CDN; a click starts it. Records are kept in the browser's localStorage. In a browser
 the chess engine thinks between frames (there are no threads), for at most two seconds a move.
+
+**On a phone.** Every game can be played by touch. Once the screen is touched, buttons appear
+over the game ([`examples/unittouch.py`](examples/unittouch.py)): a D-pad or a steering pair
+bottom left, the game's actions bottom right (GO, LAUNCH, JUMP and DUCK, GAS, BRAKE, DRIFT and
+ITEM), pause and back along the top. Every finger is followed on its own, so you can steer and
+accelerate at once. A tap anywhere else is a click: it picks a game, a chess square or a menu
+line (any dialog line that starts with a key, such as "1  play White" or "space  play", can be
+tapped), and dragging over Unit Breaker's field steers the slate. The web page holds still for
+the fingers (no pinch zoom or scrolling) and asks to be turned sideways when the phone is upright.
+`python examples/unit_arcade.py --touch` shows the buttons on the desktop too.
 
 **Unit Chess** (`python examples/unit_chess.py`, or the window) keeps every position in one
 125-cell Unit: the 64 squares as one-character words, then bool and digit cells for the side

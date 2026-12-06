@@ -188,6 +188,8 @@ def tick(game: tuple, keys: set):
         for players in (1, 2):
             if pressed(keys, str(players)):
                 return new_match(players, get(s, "difficulty"), get(s, "show")), records
+        if pressed(keys, " ", 10, 13):                 # space / Enter (or a pad's A): one player
+            return new_match(1, get(s, "difficulty"), get(s, "show")), records
         return physics(computer(computer(s, "left"), "right")), records
     if screen == OVER:
         if pressed(keys, " ", 10, 13):
@@ -206,6 +208,28 @@ def tick(game: tuple, keys: set):
     if get(s, "screen") == OVER:
         s, records = finish(s, records)
     return s, records
+
+
+def sounds(before: tuple, after: tuple) -> list:
+    """The sounds one frame calls for (see unitsound.py): returns, walls, points, the end."""
+    a, b = before[0], after[0]
+    if get(a, "screen") != PLAYING or get(b, "screen") not in (PLAYING, OVER):
+        return []
+    out = []
+    if get(b, "rally") > get(a, "rally"):
+        out.append("paddle")
+    scored = (get(b, "left_score"), get(b, "right_score")) != (get(a, "left_score"), get(a, "right_score"))
+    if not out and not scored and (get(a, "vy") > 0) != (get(b, "vy") > 0):
+        out.append("wall")
+    one = get(b, "players") == 1
+    if get(b, "left_score") > get(a, "left_score"):
+        out.append("point")
+    if get(b, "right_score") > get(a, "right_score"):
+        out.append("miss" if one else "point")
+    if get(b, "screen") == OVER:
+        out.append("lose" if one and get(b, "right_score") > get(b, "left_score") else "win")
+    return out
+
 
 
 # ---------------------------------------------------------------------------
@@ -283,7 +307,7 @@ def draw(scr, game: tuple):
     if screen == TITLE:
         wins, beaten = RECORDS.get(records, "rally_wins"), RECORDS.get(records, "rally_beaten")
         record = f"wins {wins} · beaten {'●' * beaten + '○' * (5 - beaten)}" if wins else "computer not beaten yet"
-        scr.dialog(6, "U N I T   R A L L Y", ["1     one player", "2     two players", "",
+        scr.dialog(6, "U N I T   R A L L Y", ["1     one player (or space)", "2     two players", "",
                                               f"← →   computer {dots}", "Q     quit", "",
                                               record])
     elif screen == PAUSED:

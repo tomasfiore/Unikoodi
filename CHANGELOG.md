@@ -38,6 +38,23 @@ First public version.
 - `examples/unit_racer.py`: a racing game whose 625 × 625 monitor is a depth-8 Unit and whose
   every process (track, input, drivers, physics, contact, race, render) maps Units to Units.
   Races are a distance driven on the road (off-road driving does not count), not laps.
+- Unit Kart (`examples/unit_kart.py`, in the arcade and its web build): a kart race on a screen of
+  ASCII characters over a 3D engine (a ray per cell: the ground plane, box models, a depth buffer),
+  with a second screen of unipixels (a colour and an opacity each); three circuits, six drivers,
+  hops, drifts and mini-turbos, items, ramps, a minimap, an engine sound that follows the speed,
+  records of the best race times.
+- Phone and tablet play for every game (`examples/unittouch.py`): on-screen buttons with
+  multi-touch, taps as clicks, tappable menu lines; a phone-friendly web page.
+- `Layout` fields of kind `("fixed", digits, step, low)`: numbers to a step in base-5 digit cells
+  (new ones start at 0 when 0 is in range).
+- Unit Arcade: synthesized sound effects for every game (`examples/unitsound.py`; each game's
+  `sounds(before, after)` names them, F8 mutes), gamepad support (`examples/unitpad.py`), and a
+  chooser driven by ↑/↓ and Enter. Unit Rally starts a one-player match on space or Enter; Unit
+  Hopper hops low on a tap and high on a hold, and a key held through a bonk no longer restarts
+  the run.
+- Unit Hopper (`examples/unit_hopper.py`, also in the arcade and its web build): an endless
+  runner — hop crystals, duck drones — whose state, obstacles and frames are Units; its best
+  run is kept in the records Unit (`hopper_best`).
 - Unit Arcade in a web browser: `scripts/build_web.sh` builds it with pygbag into
   `build/unit-arcade/`, a static page for any web host (async game loops, bundled fonts,
   records in localStorage, chess thinking without threads).

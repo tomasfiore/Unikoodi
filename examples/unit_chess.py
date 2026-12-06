@@ -630,6 +630,23 @@ def apply(g: Game, move: tuple) -> Game:
     return g
 
 
+def sounds(before: Game, after: Game) -> list:
+    """The sounds one frame calls for (see unitsound.py): a move, a capture, castling, check, the
+    end of the game. Silent behind the title screen and when moves are taken back."""
+    if TITLE in (get(before.ui, "screen"), get(after.ui, "screen")):
+        return []
+    n = len(before.moves)
+    if len(after.moves) != n + 1 or after.moves[:n] != before.moves:
+        return []
+    move = after.moves[-1]
+    out = ["castle" if move.startswith("O-O") else "capture" if "x" in move else "move"]
+    if after.result and not before.result:
+        out.append("end")
+    elif "+" in move:
+        out.append("check")
+    return out
+
+
 def finish(g: Game) -> Game:
     """Count a win against the computer once, in the records Unit."""
     if get(g.ui, "counted") or not g.result or get(g.ui, "mode") not in (1, 2):

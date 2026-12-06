@@ -351,6 +351,34 @@ def tick(game: tuple, keys: set):
     return s, blocks, sparks, records
 
 
+def sounds(before: tuple, after: tuple) -> list:
+    """The sounds one frame calls for (see unitsound.py): bricks, the slate, walls, lives, levels."""
+    a, b = before[0], after[0]
+    if get(a, "screen") != PLAYING or get(b, "screen") not in (PLAYING, OVER, WON):
+        return []
+    out = []
+    if get(b, "screen") == WON:
+        return ["win"]
+    if get(b, "level") > get(a, "level"):
+        return ["level"]
+    hp = list(zip(before[1].values(), after[1].values()))
+    if any(old and not new for old, new in hp):
+        out.append("break")
+    elif any(new < old for old, new in hp):
+        out.append("brick")
+    if get(b, "hits") > get(a, "hits"):
+        out.append("paddle")
+    if get(a, "stuck") and not get(b, "stuck"):
+        out.append("launch")
+    if not out and not get(b, "stuck") and not get(a, "stuck") and (
+            (get(a, "vx") > 0) != (get(b, "vx") > 0) or (get(a, "vy") > 0) != (get(b, "vy") > 0)):
+        out.append("wall")
+    if get(b, "lives") < get(a, "lives"):
+        out.append("lose" if get(b, "screen") == OVER else "life")
+    return out
+
+
+
 # ---------------------------------------------------------------------------
 # Drawing
 # ---------------------------------------------------------------------------
