@@ -1,0 +1,464 @@
+{
+ "exported": "2026-12-06",
+ "model": {
+  "checkpoint": "emotion_color.pt",
+  "stage": "final",
+  "step": null,
+  "licence_mode": "commercial",
+  "commercial_use": true
+ },
+ "labels": [
+  "anger",
+  "anticipation",
+  "disgust",
+  "fear",
+  "joy",
+  "sadness",
+  "surprise",
+  "trust",
+  "neutral"
+ ],
+ "thresholds": [
+  0.45,
+  0.45,
+  0.45,
+  0.6,
+  0.45,
+  0.45,
+  0.4,
+  0.5,
+  0.4
+ ],
+ "emotion_colours": {
+  "anger": [
+   "red",
+   "#E01E1E"
+  ],
+  "anticipation": [
+   "violet",
+   "#8F00FF"
+  ],
+  "disgust": [
+   "moss green",
+   "#8A9A5B"
+  ],
+  "fear": [
+   "dark red",
+   "#8B0000"
+  ],
+  "joy": [
+   "yellow",
+   "#FFD700"
+  ],
+  "sadness": [
+   "midnight blue",
+   "#191970"
+  ],
+  "surprise": [
+   "orange",
+   "#FF8C00"
+  ],
+  "trust": [
+   "calm green",
+   "#5DBB8A"
+  ],
+  "neutral": [
+   "gray",
+   "#808080"
+  ]
+ },
+ "articles": [
+  {
+   "id": "en-antónio-de-oliveira-salazar",
+   "title": "António de Oliveira Salazar",
+   "lang": "en",
+   "cells": 2312,
+   "emotion": "neutral",
+   "intensity": 0.061
+  },
+  {
+   "id": "en-association-football",
+   "title": "Association football",
+   "lang": "en",
+   "cells": 2734,
+   "emotion": "neutral",
+   "intensity": 0.113
+  },
+  {
+   "id": "en-byte",
+   "title": "Byte",
+   "lang": "en",
+   "cells": 1596,
+   "emotion": "neutral",
+   "intensity": 0.039
+  },
+  {
+   "id": "en-chocolate",
+   "title": "Chocolate",
+   "lang": "en",
+   "cells": 2385,
+   "emotion": "neutral",
+   "intensity": 0.148
+  },
+  {
+   "id": "en-christmas",
+   "title": "Christmas",
+   "lang": "en",
+   "cells": 8254,
+   "emotion": "neutral",
+   "intensity": 0.096
+  },
+  {
+   "id": "en-cordillera-septentrional",
+   "title": "Cordillera Septentrional",
+   "lang": "en",
+   "cells": 1130,
+   "emotion": "neutral",
+   "intensity": 0.019
+  },
+  {
+   "id": "en-death",
+   "title": "Death",
+   "lang": "en",
+   "cells": 2964,
+   "emotion": "neutral",
+   "intensity": 0.244
+  },
+  {
+   "id": "en-dog",
+   "title": "Dog",
+   "lang": "en",
+   "cells": 1987,
+   "emotion": "neutral",
+   "intensity": 0.226
+  },
+  {
+   "id": "en-earthquake",
+   "title": "Earthquake",
+   "lang": "en",
+   "cells": 2404,
+   "emotion": "neutral",
+   "intensity": 0.106
+  },
+  {
+   "id": "en-fear",
+   "title": "Fear",
+   "lang": "en",
+   "cells": 471,
+   "emotion": "neutral",
+   "intensity": 0.184
+  },
+  {
+   "id": "en-finland",
+   "title": "Finland",
+   "lang": "en",
+   "cells": 4649,
+   "emotion": "neutral",
+   "intensity": 0.034
+  },
+  {
+   "id": "en-friendship",
+   "title": "Friendship",
+   "lang": "en",
+   "cells": 549,
+   "emotion": "neutral",
+   "intensity": 0.293
+  },
+  {
+   "id": "en-happiness",
+   "title": "Happiness",
+   "lang": "en",
+   "cells": 313,
+   "emotion": "joy",
+   "intensity": 0.758
+  },
+  {
+   "id": "en-human-development-index",
+   "title": "Human Development Index",
+   "lang": "en",
+   "cells": 1759,
+   "emotion": "neutral",
+   "intensity": 0.168
+  },
+  {
+   "id": "en-kevin-rudd",
+   "title": "Kevin Rudd",
+   "lang": "en",
+   "cells": 1412,
+   "emotion": "neutral",
+   "intensity": 0.113
+  },
+  {
+   "id": "en-leopoldo-galtieri",
+   "title": "Leopoldo Galtieri",
+   "lang": "en",
+   "cells": 1250,
+   "emotion": "neutral",
+   "intensity": 0.062
+  },
+  {
+   "id": "en-little-penguin",
+   "title": "Little penguin",
+   "lang": "en",
+   "cells": 1572,
+   "emotion": "neutral",
+   "intensity": 0.094
+  },
+  {
+   "id": "en-love",
+   "title": "Love",
+   "lang": "en",
+   "cells": 914,
+   "emotion": "trust",
+   "intensity": 0.751
+  },
+  {
+   "id": "en-michael-leighton",
+   "title": "Michael Leighton",
+   "lang": "en",
+   "cells": 1714,
+   "emotion": "neutral",
+   "intensity": 0.01
+  },
+  {
+   "id": "en-moon-landing",
+   "title": "Moon landing",
+   "lang": "en",
+   "cells": 317,
+   "emotion": "neutral",
+   "intensity": 0.001
+  },
+  {
+   "id": "en-music",
+   "title": "Music",
+   "lang": "en",
+   "cells": 7218,
+   "emotion": "neutral",
+   "intensity": 0.105
+  },
+  {
+   "id": "en-sauna",
+   "title": "Sauna",
+   "lang": "en",
+   "cells": 605,
+   "emotion": "neutral",
+   "intensity": 0.133
+  },
+  {
+   "id": "en-the-pikes-creek-tragedy",
+   "title": "The Pikes Creek Tragedy",
+   "lang": "en",
+   "cells": 1328,
+   "emotion": "neutral",
+   "intensity": 0.096
+  },
+  {
+   "id": "en-titanic",
+   "title": "Titanic",
+   "lang": "en",
+   "cells": 13160,
+   "emotion": "neutral",
+   "intensity": 0.057
+  },
+  {
+   "id": "en-war",
+   "title": "War",
+   "lang": "en",
+   "cells": 1945,
+   "emotion": "neutral",
+   "intensity": 0.098
+  },
+  {
+   "id": "fi-antiikin-ateenan-uskonto",
+   "title": "Antiikin Ateenan uskonto",
+   "lang": "fi",
+   "cells": 1591,
+   "emotion": "neutral",
+   "intensity": 0.007
+  },
+  {
+   "id": "fi-cities-skylines",
+   "title": "Cities: Skylines",
+   "lang": "fi",
+   "cells": 2539,
+   "emotion": "neutral",
+   "intensity": 0.025
+  },
+  {
+   "id": "fi-joulu",
+   "title": "Joulu",
+   "lang": "fi",
+   "cells": 3392,
+   "emotion": "neutral",
+   "intensity": 0.077
+  },
+  {
+   "id": "fi-kaalin-kraatteri",
+   "title": "Kaalin kraatteri",
+   "lang": "fi",
+   "cells": 4208,
+   "emotion": "neutral",
+   "intensity": 0.039
+  },
+  {
+   "id": "fi-koira",
+   "title": "Koira",
+   "lang": "fi",
+   "cells": 6372,
+   "emotion": "neutral",
+   "intensity": 0.083
+  },
+  {
+   "id": "fi-kuolema",
+   "title": "Kuolema",
+   "lang": "fi",
+   "cells": 1706,
+   "emotion": "neutral",
+   "intensity": 0.167
+  },
+  {
+   "id": "fi-kuu",
+   "title": "Kuu",
+   "lang": "fi",
+   "cells": 6216,
+   "emotion": "neutral",
+   "intensity": 0.08
+  },
+  {
+   "id": "fi-maanjäristys",
+   "title": "Maanjäristys",
+   "lang": "fi",
+   "cells": 3992,
+   "emotion": "neutral",
+   "intensity": 0.036
+  },
+  {
+   "id": "fi-magnus-lindberg",
+   "title": "Magnus Lindberg",
+   "lang": "fi",
+   "cells": 1683,
+   "emotion": "neutral",
+   "intensity": 0.004
+  },
+  {
+   "id": "fi-musiikki",
+   "title": "Musiikki",
+   "lang": "fi",
+   "cells": 3486,
+   "emotion": "neutral",
+   "intensity": 0.02
+  },
+  {
+   "id": "fi-näköaisti",
+   "title": "Näköaisti",
+   "lang": "fi",
+   "cells": 840,
+   "emotion": "neutral",
+   "intensity": 0.019
+  },
+  {
+   "id": "fi-onnellisuus",
+   "title": "Onnellisuus",
+   "lang": "fi",
+   "cells": 4727,
+   "emotion": "neutral",
+   "intensity": 0.046
+  },
+  {
+   "id": "fi-pelko",
+   "title": "Pelko",
+   "lang": "fi",
+   "cells": 3278,
+   "emotion": "neutral",
+   "intensity": 0.267
+  },
+  {
+   "id": "fi-pohjois-amerikan-jälkiarkaainen-kausi",
+   "title": "Pohjois-Amerikan jälkiarkaainen kausi",
+   "lang": "fi",
+   "cells": 3352,
+   "emotion": "neutral",
+   "intensity": 0.037
+  },
+  {
+   "id": "fi-rakkaus",
+   "title": "Rakkaus",
+   "lang": "fi",
+   "cells": 1876,
+   "emotion": "neutral",
+   "intensity": 0.162
+  },
+  {
+   "id": "fi-sauna",
+   "title": "Sauna",
+   "lang": "fi",
+   "cells": 7562,
+   "emotion": "neutral",
+   "intensity": 0.054
+  },
+  {
+   "id": "fi-sota",
+   "title": "Sota",
+   "lang": "fi",
+   "cells": 4380,
+   "emotion": "neutral",
+   "intensity": 0.044
+  },
+  {
+   "id": "fi-stadler-flirt",
+   "title": "Stadler Flirt",
+   "lang": "fi",
+   "cells": 3357,
+   "emotion": "neutral",
+   "intensity": 0.0
+  },
+  {
+   "id": "fi-suklaa",
+   "title": "Suklaa",
+   "lang": "fi",
+   "cells": 3885,
+   "emotion": "neutral",
+   "intensity": 0.107
+  },
+  {
+   "id": "fi-suomi",
+   "title": "Suomi",
+   "lang": "fi",
+   "cells": 13795,
+   "emotion": "neutral",
+   "intensity": 0.033
+  },
+  {
+   "id": "fi-volkstrauertag",
+   "title": "Volkstrauertag",
+   "lang": "fi",
+   "cells": 944,
+   "emotion": "neutral",
+   "intensity": 0.054
+  },
+  {
+   "id": "fi-västeråsin-hiippakunta",
+   "title": "Västeråsin hiippakunta",
+   "lang": "fi",
+   "cells": 970,
+   "emotion": "neutral",
+   "intensity": 0.001
+  },
+  {
+   "id": "fi-ystävyys",
+   "title": "Ystävyys",
+   "lang": "fi",
+   "cells": 1712,
+   "emotion": "neutral",
+   "intensity": 0.253
+  },
+  {
+   "id": "fi-zirkoni",
+   "title": "Zirkoni",
+   "lang": "fi",
+   "cells": 884,
+   "emotion": "neutral",
+   "intensity": 0.017
+  }
+ ]
+}
