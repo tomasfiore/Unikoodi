@@ -9,10 +9,10 @@
 Six drivers, three laps, three circuits (a meadow ring, desert dunes, a frozen line). Arrows or
 WASD drive; Space hops, and held while you steer it drifts (hop and steer in either order): hold
 the drift and sparks turn blue, then orange, and letting go fires a mini-turbo. At speed the grip
-turns wide and a drift turns tight, so each circuit's hairpins are taken fastest drifting. E, X or Ctrl uses an item: a Turbo, an Orb that
-runs along the track to the kart ahead, or a Slick dropped behind you. V changes the view (behind
-the kart, from the driver's seat, from high behind), T switches the screen, P pauses, U shows the
-Units, Esc goes back.
+turns wide and a drift turns tight, so each circuit's hairpins are taken fastest drifting. E, X
+or Ctrl uses an item: a Turbo, an Orb that runs along the track to the kart ahead, or a Slick
+dropped behind you. V changes the view (behind the kart, from the driver's seat, from high
+behind), T switches the screen, P pauses, U shows the Units, Esc goes back.
 
 **The engine is 3D.** Every kart has a position, a height and a vertical speed in metres; ramps
 throw karts into the air and their shadows stay on the ground. The camera is a real camera
@@ -1685,10 +1685,20 @@ def draw_hud(fr: Frame, hud: Hud, w: World, kv: list, race: dict, items: dict, p
         if best:
             hud.text(1, 3, f"BEST {clock_text(best)}", GREY)
     order = [race[f"p{p}"] for p in range(KARTS)]
-    for p, i in enumerate(order):
-        name = DRIVERS[i][0]
-        hud.text(1, 5 + p, f"{p + 1} {name:<5}", DRIVERS[i][1] if i != player else WHITE)
     place = order.index(player) + 1
+    mw = max(10, tc // 6)                             # the minimap, bottom left under the drivers
+    mh = mw * (fr.aspect if not hud.pixel else 1.0) * hud.ux / hud.uy
+    shown = range(KARTS)
+    if 5 + KARTS > tr - mh - 1:                       # a short screen (a browser's coarser grid): only
+        first = min(max(0, place - 2), KARTS - 3)     # the drivers around you, and a smaller map
+        shown = range(first, first + 3)
+        room = tr - 1 - (5 + len(shown)) - 0.5
+        if mh > room:
+            mw = max(6, int(mw * room / mh))
+            mh = mw * (fr.aspect if not hud.pixel else 1.0) * hud.ux / hud.uy
+    for row, p in enumerate(shown):
+        i = order[p]
+        hud.text(1, 5 + row, f"{p + 1} {DRIVERS[i][0]:<5}", DRIVERS[i][1] if i != player else WHITE)
     size = 2 if tc > 70 else 1
     bw, _ = hud.big_size(str(place), size)
     hud.big(tc - bw - 6, 1, str(place), DRIVERS[player][1], size)
@@ -1707,8 +1717,6 @@ def draw_hud(fr: Frame, hud: Hud, w: World, kv: list, race: dict, items: dict, p
             else (150, 150, 160)
         hud.text(tc - 16, tr - 4, "DRIFT", rgb, panel=False)
         hud.bar(tc - 10, tr - 4, 8, k["charge"] / CHARGE_ORANGE, rgb)
-    mw = max(10, tc // 6)
-    mh = mw * (fr.aspect if not hud.pixel else 1.0) * hud.ux / hud.uy
     hud.minimap(1, tr - mh - 1, mw, w, [(o["x"], o["y"]) for o in kv], player)
     if phase == COUNTDOWN:
         n = 1 + race["countdown"] // FPS

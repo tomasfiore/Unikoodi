@@ -1149,7 +1149,8 @@ async def play(pygame, surface=None, seed: int = 1, lengths: int = LENGTHS, fram
             elif event.key == pygame.K_m:
                 menu, paused = True, False
         if menu:
-            win.menu(players, difficulty)
+            if not SCREEN.on:                          # unipixels draw the menu themselves
+                win.menu(players, difficulty)
         else:
             pressed = pygame.key.get_pressed()
             held1 = {name for name, ks in keys1.items() if any(pressed[k] for k in ks)}
@@ -1164,7 +1165,8 @@ async def play(pygame, surface=None, seed: int = 1, lengths: int = LENGTHS, fram
                 game.step(held1, autopilot, held2)
                 audio.play(*sounds(before, snapshot(game)))
                 win.records = game.record(win.records)
-            win.draw(autopilot, paused)
+            if not SCREEN.on:                          # hidden under the unipixels: not drawn
+                win.draw(autopilot, paused)
         if SCREEN.on:                                  # unipixels (F2): the race drawn onto the grid
             fr = Pixels(*SCREEN.native(*win.surface.get_size())[:2], BACKGROUND)
             pixels(fr, game, autopilot, paused, (players, difficulty) if menu else None, win.records, win.units)

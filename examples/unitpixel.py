@@ -49,12 +49,15 @@ def _dither(h: int, w: int) -> np.ndarray:
     return d
 
 
-def quantise(rgb: np.ndarray, dither: bool = True) -> np.ndarray:
+def quantise(rgb: np.ndarray, dither: bool = True, crisp: np.ndarray | None = None) -> np.ndarray:
     """Float RGB (h, w, 3), 0-255 -> palette codes: the colour cube (0-215) or, for colours with
-    little colour in them, the grey ramp (216-239); ordered-dithered if asked, so gradients keep."""
+    little colour in them, the grey ramp (216-239); ordered-dithered if asked, so gradients keep,
+    except where `crisp` (a bool mask) is true."""
     h, w, _ = rgb.shape
     rgb = rgb.astype(np.float32, copy=False)
     d = _dither(h, w) if dither else np.zeros((h, w), np.float32)
+    if dither and crisp is not None:
+        d = np.where(crisp, np.float32(0), d)
     q = np.clip(np.rint(rgb * np.float32(1 / LEVEL) + d[..., None]), 0, 5).astype(np.int32)
     cube = q[..., 0] * 36 + q[..., 1] * 6 + q[..., 2]
     r, gr, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]       # channel by channel: numpy is slow at
@@ -401,7 +404,7 @@ class Pixels:
         """The frame as unipixel palette codes: colour and opacity."""
         level = np.clip(np.rint(self.alpha * OPACITIES) - 1, 0, OPACITIES - 1).astype(np.int32)
         rgb = np.clip(self.rgb, 0, 255)
-        colour = np.where(self.crisp, quantise(rgb, dither=False), quantise(rgb))
+        colour = quantise(rgb, crisp=self.crisp)              # one pass: crisp unipixels undithered
         return colour * OPACITIES + level
 
 

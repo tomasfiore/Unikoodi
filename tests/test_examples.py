@@ -503,6 +503,35 @@ class TouchTests(unittest.TestCase):
         t.event(self.finger(pg.FINGERUP, 1, "up"))
         self.assertEqual(t.held(), set())
 
+    def test_unipixels_skip_the_hidden_draw_but_dialog_lines_still_tap(self):
+        import asyncio
+        from unittest import mock
+
+        import unit_hopper
+        import unitgame
+        from unitpixel import SCREEN
+        pg, a = self.pg, self.arcade
+        pg.font.init()
+        path, cw, ch = a.font_and_cell(25)
+        scr = a.PygameScreen(self.surface, cw, ch, path)
+        title = unit_hopper.new_game(unitgame.RECORDS.new(), True, screen=unit_hopper.TITLE)
+        unit_hopper.draw(scr, title)                               # where "space play" lies
+        rect = next(r for r, code in scr.targets if code == ord(" "))
+        scr.targets = []
+        pg.event.clear()
+        pg.event.post(pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=rect.center, touch=False))
+        saved = SCREEN.on
+        SCREEN.on = True
+        try:
+            with mock.patch.object(unit_hopper, "draw", wraps=unit_hopper.draw) as draw, \
+                    mock.patch.object(unit_hopper, "tick", wraps=unit_hopper.tick) as tick, \
+                    mock.patch.object(unitgame, "save_records"):
+                asyncio.run(a.play(self.surface, scr, pg.time.Clock(), "hopper", 1000, frames=4))
+        finally:
+            SCREEN.on = saved
+        self.assertEqual(draw.call_count, 1)                       # only to lay out the tap's lines
+        self.assertIn(ord(" "), tick.call_args_list[0].args[1])    # the tap pressed space
+
 
 class RacerTests(unittest.TestCase):
     @classmethod

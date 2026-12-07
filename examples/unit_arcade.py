@@ -86,6 +86,7 @@ GAMES = {  # module, new game, two lines for the chooser, whether held keys repe
 }
 ACCENTS = ("cyan", "magenta", "yellow", "green", "red", "blue")
 CARD, CARD_TOP = 2.7, 6.3                 # chooser: rows per game card, row of the first
+PIXELS_ACROSS = 200                       # unipixels across a frame the games draw themselves
 
 
 def shade(rgb, bold=False, dim=False, alpha=None):
@@ -448,7 +449,18 @@ async def play(window, scr, clock, name: str, fps: int, frames: int | None = Non
     hold_space = getattr(module, "HOLD_SPACE", False)       # a held space matters (Hopper's jump)
     sounds = getattr(module, "sounds", None)
     was = set()                                            # pad directions held last frame
+
+    def native():
+        """Unipixels drawn by the game itself: then the ordinary draw is not shown, and is only
+        done when a tap needs its dialog lines (it is most of a frame's time in a browser)."""
+        return SCREEN.on and hasattr(module, "pixels")
+
     def click(pos):
+        if native():                                       # the ordinary draw was skipped: lay out
+            board_at = scr.board_at                        # its tappable dialog lines for this tap,
+            scr.targets = []                               # keeping the board where unipixels put it
+            module.draw(scr, game)
+            scr.board_at = board_at
         code = scr.tap(pos)
         if code is None:
             code = scr.click_px(pos)                       # a board square
@@ -514,12 +526,8 @@ async def play(window, scr, clock, name: str, fps: int, frames: int | None = Non
             return True
         if audio and sounds:
             audio.play(*sounds(before, game))
-        window.fill(BACKGROUND)
-        scr.targets = []
-        module.draw(scr, game)                             # (also where dialogs can be tapped)
-        scr.lens()
-        if SCREEN.on and hasattr(module, "pixels"):        # unipixels drawn by the game itself
-            fr = Pixels(*SCREEN.native(*window.get_size())[:2], BACKGROUND)
+        if native():                                       # unipixels drawn by the game itself
+            fr = Pixels(*SCREEN.native(*window.get_size(), across=PIXELS_ACROSS)[:2], BACKGROUND)
             module.pixels(fr, game)
             window.fill((0, 0, 0))
             p, ox, oy = SCREEN.show(pygame, window, fr)
@@ -527,6 +535,10 @@ async def play(window, scr, clock, name: str, fps: int, frames: int | None = Non
                 bx, by, square, flipped = fr.board
                 scr.board_at = (ox + bx * p, oy + by * p, square * p, flipped)
         else:
+            window.fill(BACKGROUND)
+            scr.targets = []
+            module.draw(scr, game)                         # (also where dialogs can be tapped)
+            scr.lens()
             SCREEN.present(pygame, window, BACKGROUND)      # unipixels, if they are on (F2)
         if touch:
             touch.draw()
