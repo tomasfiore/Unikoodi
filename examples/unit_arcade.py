@@ -10,7 +10,7 @@ summary, and it reads held keys directly, so two players can hold their keys at 
     python examples/unit_arcade.py rally       # or start one directly
     python examples/unit_arcade.py breaker
     python examples/unit_arcade.py racer       # its own 625 x 625 monitor Unit, drawn 1:1
-    python examples/unit_arcade.py hopper      # hop crystals and duck drones, endlessly
+    python examples/unit_arcade.py hopper      # a moose by a Finnish lake: hop spruces, duck loons
     python examples/unit_arcade.py kart        # a 3D kart race on an ASCII (or unipixel) screen
 
 Every frame is a depth-10 field Unit of 3125 x 3125 cells. The window is sized to the screen
@@ -19,9 +19,11 @@ of its cells, each screen pixel showing the cell under it, so on a large screen 
 shown at close to its full resolution; Z turns on a lens that shows the cells under the mouse
 at 1:1. Faint lines mark the field's 5 x 5 top-level branches.
 
-Every game has sound (synthesized in unitsound.py; F8 mutes), and gamepads steer like the arrow keys
-(unitpad.py). In Unit Breaker the mouse steers the slate (to the cell), the wheel nudges it one cell, and a
-click launches the ball.
+Every game has sound (synthesized in unitsound.py; F8 mutes), and gamepads steer like the arrow
+keys (unitpad.py). F2 turns every game, and the chooser, into a screen of unipixels (unitpixel.py):
+each cell a colour and an opacity, drawn like an LED panel over the last frame. In Unit Breaker
+the mouse steers the slate (to the cell), the wheel nudges it one cell, and a click launches the
+ball.
 """
 from __future__ import annotations
 
@@ -42,6 +44,7 @@ import unit_rally
 from unitgame import (
     FINE,
     GLYPHS,
+    RECORDS,
     SIDE,
     WEB,
     WIDTH,
@@ -52,6 +55,7 @@ from unitgame import (
     load_records,
 )
 from unitpad import Gamepads
+from unitpixel import BLUE, DIM_TEXT, GREEN, SCREEN, SHADOW, TEXT, YELLOW, Pixels
 from unitsound import Audio
 from unittouch import BACK, PAUSE, Button, Touch, dpad, from_touch, top
 
@@ -76,7 +80,7 @@ GAMES = {  # module, new game, two lines for the chooser, whether held keys repe
     # The racer runs its own loop in this window (unit_racer.play): no start, tick or draw.
     "racer": (unit_racer, None, "a 625 × 625 monitor Unit", "a race of road, not laps", True),
     "hopper": (unit_hopper, lambda: unit_hopper.new_game(load_records(), True, screen=unit_hopper.TITLE),
-               "hop crystals, duck drones", "for when the network is down", True),
+               "a moose by a Finnish lake", "hop spruces, duck loons", True),
     # Unit Kart, like the racer, runs its own loop (unit_kart.play).
     "kart": (unit_kart, None, "a 3D kart race in ASCII or unipixels", "drifts, items", True),
 }
@@ -346,6 +350,26 @@ class PygameScreen:
                 self.put(top + i, left + 1, "    " + text)
 
 
+def card_record(name: str, records) -> str:
+    """The player's best in a game, for its card in the chooser ("" before any)."""
+    get = lambda field: RECORDS.get(records, field)  # noqa: E731
+    if name == "rally" and (get("rally_wins") or get("rally_best")):
+        return f"{get('rally_wins')} wins · rally {get('rally_best')}"
+    if name == "breaker" and get("breaker_score"):
+        return f"record {get('breaker_score')}"
+    if name == "chess" and get("chess_wins"):
+        return f"{get('chess_wins')} wins" + (" · beat Morphy" if get("morphy_beaten") else "")
+    if name == "racer" and get("racer_best"):
+        return f"best {unit_racer.clock_text(get('racer_best'))}"
+    if name == "hopper" and get("hopper_best"):
+        return f"record {get('hopper_best')}"
+    if name == "kart":
+        times = [get(f"kart_best{i}") for i in range(len(unit_kart.TRACKS))]
+        if any(times):
+            return f"best {unit_kart.clock_text(min(t for t in times if t))}"
+    return ""
+
+
 KEY_WORDS = {"space": 32, "enter": 10, "esc": 27, "←": 260, "→": 261, "↑": 259, "↓": 258}
 
 
@@ -395,13 +419,14 @@ def key_codes(event) -> int | None:
 
 PAD_KEYS = {"up": 259, "down": 258, "left": 260, "right": 261}   # a pad's directions as arrow keys
 UNITS = ("U", "K_u", "u")
+PIX = ("PIX", "K_F2", "")                 # the unipixel screen, on or off
 TOUCH = {   # on-screen buttons per game (the racer and the kart lay out their own)
     "rally": dpad(Button("a", "a", "GO", held=False, key="K_SPACE", char=" "), vertical_only=True)
-    + top(BACK, PAUSE, UNITS),
+    + top(BACK, PAUSE, UNITS, PIX),
     "breaker": dpad(Button("a", "a", "LAUNCH", held=False, key="K_SPACE", char=" "), horizontal_only=True)
-    + top(BACK, PAUSE, UNITS),
-    "chess": top(BACK, ("FLIP", "K_f", "f"), ("UNDO", "K_t", "t"), UNITS),
-    "hopper": [Button("a", "a", "JUMP"), Button("b", "b", "DUCK")] + top(BACK, PAUSE, UNITS),
+    + top(BACK, PAUSE, UNITS, PIX),
+    "chess": top(BACK, ("FLIP", "K_f", "f"), ("UNDO", "K_t", "t"), UNITS, PIX),
+    "hopper": [Button("a", "a", "JUMP"), Button("b", "b", "DUCK")] + top(BACK, PAUSE, UNITS, PIX),
 }
 TOUCH_HELD = {"up": 259, "down": 258, "left": 260, "right": 261, "a": 32, "b": 258}
 PAD_BUTTONS = {"a": {ord(" "), 10}, "start": {ord("p")}, "back": {27}}
@@ -456,6 +481,9 @@ async def play(window, scr, clock, name: str, fps: int, frames: int | None = Non
                 if event.key == pygame.K_F8 and audio:
                     audio.toggle()
                     continue
+                if event.key == pygame.K_F2:
+                    SCREEN.toggle()
+                    continue
                 code = key_codes(event)
                 if code is not None:
                     keys.add(code)
@@ -488,8 +516,18 @@ async def play(window, scr, clock, name: str, fps: int, frames: int | None = Non
             audio.play(*sounds(before, game))
         window.fill(BACKGROUND)
         scr.targets = []
-        module.draw(scr, game)
+        module.draw(scr, game)                             # (also where dialogs can be tapped)
         scr.lens()
+        if SCREEN.on and hasattr(module, "pixels"):        # unipixels drawn by the game itself
+            fr = Pixels(*SCREEN.native(*window.get_size())[:2], BACKGROUND)
+            module.pixels(fr, game)
+            window.fill((0, 0, 0))
+            p, ox, oy = SCREEN.show(pygame, window, fr)
+            if getattr(fr, "board", None):                 # clicks land on the board drawn there
+                bx, by, square, flipped = fr.board
+                scr.board_at = (ox + bx * p, oy + by * p, square * p, flipped)
+        else:
+            SCREEN.present(pygame, window, BACKGROUND)      # unipixels, if they are on (F2)
         if touch:
             touch.draw()
         pygame.display.flip()
@@ -499,11 +537,94 @@ async def play(window, scr, clock, name: str, fps: int, frames: int | None = Non
     return True
 
 
+ACCENT_RGB = {name: PALETTE[name] for name in ACCENTS}
+
+
+def _icon(fr, name: str, x: float, y: float, size: int, rgb):
+    """A little picture of a game for its card, size x size unipixels at (x, y)."""
+    layer = fr.layer()
+    pen = layer.plane(x, y, size / 10)
+    if name == "rally":
+        pen.rect(1, 2, 2, 7, (64, 210, 236))
+        pen.rect(8, 4, 9, 9, (222, 100, 236))
+        pen.disc(5.5, 4.5, 0.9, (255, 220, 70))
+    elif name == "breaker":
+        for row, colour in enumerate(((236, 72, 72), (250, 200, 64), (84, 210, 112))):
+            for col in range(3):
+                pen.rect(0.4 + col * 3.1, 0.6 + row * 1.6, 3.1 + col * 3.1, 1.8 + row * 1.6, colour)
+        pen.disc(5, 6.6, 0.8, (250, 250, 255))
+        pen.rect(3, 8.6, 7, 9.4, (70, 190, 110))
+    elif name == "chess":
+        from unit_chess import SPRITES
+        sprite = SPRITES["N"]
+        k = size / max(sprite.shape)
+        rows = (np.arange(int(sprite.shape[0] * k)) / k).astype(int)
+        cols = (np.arange(int(sprite.shape[1] * k)) / k).astype(int)
+        layer.mask(int(x), int(y), sprite[rows][:, cols], (246, 240, 224))
+    elif name == "racer":
+        pen.rect(0, 3, 10, 7, (70, 72, 80))
+        pen.rect(0, 4.85, 10, 5.15, (214, 214, 200))
+        pen.rect(2, 3.6, 6, 6.4, (236, 72, 60))
+        pen.rect(4.4, 4, 5.4, 6, (40, 50, 74))
+    elif name == "hopper":
+        pen.rect(0, 8.5, 10, 10, (70, 96, 48))
+        for k in range(4):                                           # a spruce
+            pen.rect(6.6 + k * 0.4, 2 + k * 1.6, 9.4 - k * 0.4, 3.8 + k * 1.6, (34, 92, 52))
+        pen.rect(1, 4.5, 4.4, 6.5, (132, 88, 54))                    # a moose
+        pen.rect(3.8, 3.5, 5.6, 5, (132, 88, 54))
+        pen.rect(2.6, 2.4, 4.8, 3.1, (226, 206, 168))
+        for lx in (1.3, 3.6):
+            pen.rect(lx, 6.5, lx + 0.6, 8.5, (204, 188, 160))
+    else:                                                            # kart
+        pen.rect(1, 4, 9, 7, rgb)
+        pen.rect(3.5, 2.5, 6.5, 4.5, (240, 210, 170))
+        for wx in (1.2, 7):
+            pen.rect(wx, 6.5, wx + 1.8, 9, (30, 30, 36))
+    fr.stamp(layer)
+
+
+def chooser_pixels(fr, names: list, selected: int, records, audio, clock: int):
+    """The chooser on the unipixel grid: the title over a slow starfield, a card for each game
+    with its picture and record, at the same heights as on the ordinary screen (so clicks fit)."""
+    fr.gradient(0, 0, fr.cols, fr.rows, (28, 34, 76), (14, 18, 44))
+    for i in range(60):                                              # stars drifting by
+        sx = (i * 97.3 - clock * (0.2 + (i % 3) * 0.15)) % fr.cols
+        sy = (i * 53.7) % fr.rows
+        fr.rect(sx, sy, sx + 1, sy + 1, (200, 210, 255), 0.4 + 0.2 * (i % 3))
+    row = fr.rows / ROWS                                             # unipixels per text row
+    fr.centred(int(1.2 * row), "UNIT ARCADE", YELLOW, 3 if fr.text_width("UNIT ARCADE", 3) < fr.cols else 2,
+               (40, 30, 0))
+    fr.centred(int(5 * row), "GAMES WHOSE EVERY FRAME IS A UNIT", DIM_TEXT)
+    x0, x1 = fr.cols * 9 / COLS, fr.cols * 71 / COLS
+    for i, name in enumerate(names):
+        _, _, line, extra, _ = GAMES[name]
+        top, bottom = (CARD_TOP + CARD * i) * row, (CARD_TOP + CARD * (i + 1) - 0.4) * row
+        accent = ACCENT_RGB[ACCENTS[i]]
+        chosen = i == selected
+        fr.rect(x0, top, x1, bottom, (28, 38, 70) if chosen else (16, 21, 40), 0.95)
+        fr.frame(x0, top, x1, bottom, accent if chosen else tuple(c * 0.55 for c in accent), 2 if chosen else 1)
+        size = int(bottom - top - 4)
+        _icon(fr, name, x0 + 4, top + 2, size, accent)
+        tx = x0 + size + 10
+        fr.text(tx, top + 3, f"{i + 1} UNIT {name.upper()}", accent, shadow=SHADOW)
+        fr.lines(tx, top + 10, [(f"{line} · {extra}", TEXT if chosen else DIM_TEXT)], x1 - tx - 3)
+        note = card_record(name, records)
+        if note:
+            fr.text(x1 - 4 - fr.text_width(note), top + 3, note, GREEN)
+        if chosen:
+            fr.text(x0 - 8 + (clock // 8) % 2, top + 3, ">", accent)
+    sound = "" if not audio or not audio.sounds else " · F8 SOUND " + ("OFF" if audio.muted else "ON")
+    for k, text in enumerate((f"UP/DN ENTER, 1-{len(names)} OR CLICK TO PLAY" + ("" if WEB else " · Q QUITS"),
+                              "F2 UNIPIXELS OFF" + sound)):
+        fr.centred(int((24 + 1.2 * k) * row), text, BLUE)
+
+
 async def chooser(window, scr, clock, audio: Audio | None = None, pads: Gamepads | None = None,
                   selected: int = 0, touch: Touch | None = None) -> str | None:
     """Pick a game: its number, a click, or ↑/↓ (or a pad) and Enter (or A)."""
     names = list(GAMES)
     was = set()
+    records = load_records()
 
     def move(step):
         nonlocal selected
@@ -531,6 +652,8 @@ async def chooser(window, scr, clock, audio: Audio | None = None, pads: Gamepads
                     return None
                 if event.key == pygame.K_F8 and audio:
                     audio.toggle()
+                if event.key == pygame.K_F2:
+                    SCREEN.toggle()
                 if event.key in (pygame.K_UP, pygame.K_w, pygame.K_LEFT, pygame.K_a):
                     move(-1)
                 if event.key in (pygame.K_DOWN, pygame.K_s, pygame.K_RIGHT, pygame.K_d):
@@ -570,13 +693,21 @@ async def chooser(window, scr, clock, audio: Audio | None = None, pads: Gamepads
                 scr.put(y + 0.35, 10, "▶", ACCENTS[i], True)
             scr.put(y + 0.35, 12, f"{i + 1}", "yellow", True)
             scr.put(y + 0.35, 16, f"Unit {name.capitalize()}", ACCENTS[i], True)
+            note = card_record(name, records)
+            if note:
+                scr.put(y + 0.35, 69 - len(note), note, "green", dim=True)
             scr.put(y + 1.35, 16, f"{line} · {extra}")
         sound = "" if not audio or not audio.sounds else " · F8 sound " + ("off" if audio.muted else "on")
         for row, text in ((23, f"↑/↓ Enter, 1-{len(names)} or click to play" + ("" if WEB else " · Q quits")),
                           (24, "W/S ↑/↓ ←/→ A/D move · P pause · U Units · gamepads work too"),
                           (25, "Breaker: mouse steers, wheel nudges a cell · Hopper: space jumps"),
-                          (26, "Z: a 1:1 lens" + sound)):
+                          (26, "Z: a 1:1 lens · F2 unipixels " + ("off" if SCREEN.on else "on") + sound)):
             scr.put(row, middle(text), text, "blue")
+        if SCREEN.on:                                      # unipixels: the chooser drawn onto the grid
+            fr = Pixels(*SCREEN.native(*window.get_size())[:2], BACKGROUND)
+            chooser_pixels(fr, names, selected, records, audio, pygame.time.get_ticks() // 33)
+            window.fill((0, 0, 0))
+            SCREEN.show(pygame, window, fr)
         pygame.display.flip()
         clock.tick(30)
         await asyncio.sleep(0)

@@ -171,6 +171,7 @@
         <span class="muted">explode</span>
         <input type="range" id="explode" min="0" max="1" step="0.01" value="0.25" aria-label="Separate the 5×5×5 blocks">
         <label class="chk"><input type="checkbox" id="showEmpty" checked> empty cells</label>
+        <label class="chk" title="Draw the cube on a screen of unipixels, as in Unit Arcade (F2)"><input type="checkbox" id="unipixels"> unipixels</label>
         <button id="cubeReset">reset view</button>
         <button id="cubeFront">front view</button>
         <span class="muted" id="cubeInfo"></span>
@@ -245,6 +246,7 @@
   </aside>
 </main>
 
+<script src="/unipixel.js"></script>
 <script>
 'use strict';
 // The Unit viewer. The server sends the model's readings of a Unit as arrays: per layer and
@@ -680,36 +682,31 @@ function cubeDraw() {
   if (cv.width !== w || cv.height !== hgt) { cv.width = w; cv.height = hgt; }
   const p = cubeProject();
   ctx.clearRect(0, 0, p.W, p.H);
+  const pen = Unipixel.pen(cv, cube.screen), ink = pen.dark ? '255,255,255' : '0,0,0';
   const ext = p.half + 0.5, corner = (sx, sy2, sz) => {
     const x = sx * ext, y = sy2 * ext, z = sz * ext;
     const x1 = x * p.cy + z * p.sy, z1 = -x * p.sy + z * p.cy, y1 = y * p.cp - z1 * p.sp, z2 = y * p.sp + z1 * p.cp;
     const persp = p.dist / (p.dist + z2);
     return [p.W / 2 + x1 * p.scale * persp, p.H / 2 + y1 * p.scale * persp];
   };
-  ctx.strokeStyle = '#0000002a'; ctx.lineWidth = dpr;
-  ctx.beginPath();
-  for (const [a, b] of [[[-1,-1,-1],[1,-1,-1]],[[-1,1,-1],[1,1,-1]],[[-1,-1,1],[1,-1,1]],[[-1,1,1],[1,1,1]],
-                        [[-1,-1,-1],[-1,1,-1]],[[1,-1,-1],[1,1,-1]],[[-1,-1,1],[-1,1,1]],[[1,-1,1],[1,1,1]],
-                        [[-1,-1,-1],[-1,-1,1]],[[1,-1,-1],[1,-1,1]],[[-1,1,-1],[-1,1,1]],[[1,1,-1],[1,1,1]]]) {
-    const [x0, y0] = corner(...a), [x1, y1] = corner(...b);
-    ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
-  }
-  ctx.stroke();
+  const edges = [[[-1,-1,-1],[1,-1,-1]],[[-1,1,-1],[1,1,-1]],[[-1,-1,1],[1,-1,1]],[[-1,1,1],[1,1,1]],
+                 [[-1,-1,-1],[-1,1,-1]],[[1,-1,-1],[1,1,-1]],[[-1,-1,1],[-1,1,1]],[[1,-1,1],[1,1,1]],
+                 [[-1,-1,-1],[-1,-1,1]],[[1,-1,-1],[1,-1,1]],[[-1,1,-1],[-1,1,1]],[[1,1,-1],[1,1,1]]];
+  pen.lines(edges.map(([a, b]) => [...corner(...a), ...corner(...b)]), `rgba(${ink},0.17)`, dpr);
   const empty = $('showEmpty').checked;
   for (const i of cube.order) {
     const s = cube.size[i];
     if (!cube.real[i]) {
-      if (empty) { const d = Math.max(1, s * 0.18); ctx.fillStyle = '#0000001c'; ctx.fillRect(cube.px[i] - d / 2, cube.py[i] - d / 2, d, d); }
+      if (empty) { const d = Math.max(1, s * 0.18); pen.rect(cube.px[i] - d / 2, cube.py[i] - d / 2, d, d, `rgba(${ink},0.11)`); }
       continue;
     }
-    ctx.fillStyle = cube.fill[i];
-    ctx.fillRect(cube.px[i] - s / 2, cube.py[i] - s / 2, s, s);
+    pen.rect(cube.px[i] - s / 2, cube.py[i] - s / 2, s, s, cube.fill[i]);
   }
   if (cube.hover >= 0) {
     const i = cube.hover, s = cube.size[i];
-    ctx.strokeStyle = '#111'; ctx.lineWidth = 2 * dpr;
-    ctx.strokeRect(cube.px[i] - s / 2, cube.py[i] - s / 2, s, s);
+    pen.frame(cube.px[i] - s / 2, cube.py[i] - s / 2, s, s, pen.dark ? '#fff' : '#111', 2 * dpr);
   }
+  pen.end();
 }
 function cubeRedraw() { if (!cube.queued) { cube.queued = true; requestAnimationFrame(cubeDraw); } }
 function renderCube() { cubeData(); cubeRedraw(); }
@@ -745,6 +742,8 @@ function cubeTip(ev, i) {
 
 function setupCube() {
   const cv = $('cube');
+  cube.screen = new Unipixel.Screen(cv);
+  Unipixel.bind($('unipixels'), () => { cube.screen.reset(); cubeRedraw(); });
   cv.addEventListener('pointerdown', ev => {
     cube.drag = { x: ev.clientX, y: ev.clientY, moved: false };
     cv.setPointerCapture(ev.pointerId); cv.classList.add('dragging');

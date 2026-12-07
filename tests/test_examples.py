@@ -206,14 +206,14 @@ class HopperTests(unittest.TestCase):
     def test_crystals_must_be_hopped_and_high_drones_ducked(self):
         h = unit_hopper
         s, o, records = h.new_game(unitgame.RECORDS.new())
-        hit, _ = h.physics(s, self.place(o, h.CRYSTAL, h.HOP_X + 1.0))
+        hit, _ = h.physics(s, self.place(o, h.SAPLING, h.HOP_X + 1.0))
         self.assertEqual(h.get(hit, "screen"), h.OVER)
-        drone = self.place(o, h.HIGH_DRONE, h.HOP_X + 0.5)
+        drone = self.place(o, h.LOON, h.HOP_X + 0.5)
         standing, _ = h.physics(s, drone)
         self.assertEqual(h.get(standing, "screen"), h.OVER)
         ducked, _ = h.physics(h.player(s, {258, h.EXACT}), drone)   # ↓ held: under it
         self.assertEqual(h.get(ducked, "screen"), h.PLAYING)
-        low = self.place(o, h.LOW_DRONE, h.HOP_X + 0.5)
+        low = self.place(o, h.MOSQUITO, h.HOP_X + 0.5)
         ducked_low, _ = h.physics(h.player(s, {258, h.EXACT}), low)  # too low to duck under
         self.assertEqual(h.get(ducked_low, "screen"), h.OVER)
 
@@ -225,19 +225,19 @@ class HopperTests(unittest.TestCase):
             s, o = h.physics(h.computer(s, o), o)
             kinds |= {k for _, _, k in h.obstacles(o)}
             self.assertEqual(h.get(s, "screen"), h.PLAYING)
-        self.assertGreater(h.score(s), h.DUCKERS_FROM)
+        self.assertGreater(h.score(s), h.LOONS_FROM)
         self.assertEqual(kinds, set(h.BOXES))                    # every kind came along
         self.assertGreater(h.speed_for(s), h.MIN_SPEED)
 
     def test_frame_is_a_field_unit_and_record_is_saved(self):
         hop = unit_hopper
         s, o, records = hop.new_game(unitgame.RECORDS.new())
-        o = self.place(o, hop.TALL, 12.0)
+        o = self.place(o, hop.SPRUCE, 12.0)
         field = hop.draw_field(s, o)
         self.assertEqual((field.depth(), len(field)), (10, unitgame.CELLS))
         self.assertTrue({"B", "K", "h", "G"} <= set(field.text))
         s = hop.put(s, dist=77 * unitgame.SCALE)
-        s, o, records = hop.tick((s, self.place(o, hop.CRYSTAL, hop.HOP_X + 1.0), records), set())
+        s, o, records = hop.tick((s, self.place(o, hop.SAPLING, hop.HOP_X + 1.0), records), set())
         self.assertTrue(hop.get(s, "new_best"))
         self.assertEqual(unitgame.RECORDS.get(unitgame.load_records(), "hopper_best"), 77)
 
@@ -277,7 +277,7 @@ class SoundTests(unittest.TestCase):
         game = h.new_game(unitgame.RECORDS.new())
         hopped = h.tick(game, {ord(" ")})
         self.check(h.sounds(game, hopped), "jump")
-        o = h.OBSTACLES.set(game[1], x0=round((h.HOP_X + 1 + h.OFFSET) * unitgame.SCALE), kind0=h.CRYSTAL)
+        o = h.OBSTACLES.set(game[1], x0=round((h.HOP_X + 1 + h.OFFSET) * unitgame.SCALE), kind0=h.SAPLING)
         crashing = (game[0], o, game[2])
         self.check(h.sounds(crashing, h.tick(crashing, set())), "crash")
         title = h.new_game(None, True, screen=h.TITLE)                 # the menu's demo is silent
@@ -322,7 +322,7 @@ class HopperFeelTests(unittest.TestCase):
     def test_a_held_key_does_not_restart_after_a_bonk(self):
         h = unit_hopper
         s, o, records = h.new_game(unitgame.RECORDS.new())
-        o = h.OBSTACLES.set(o, x0=round((h.HOP_X + 1 + h.OFFSET) * unitgame.SCALE), kind0=h.CRYSTAL)
+        o = h.OBSTACLES.set(o, x0=round((h.HOP_X + 1 + h.OFFSET) * unitgame.SCALE), kind0=h.SAPLING)
         game = h.tick((s, o, records), set())
         self.assertEqual(h.get(game[0], "screen"), h.OVER)
         for _ in range(60):                                            # space held all along

@@ -51,6 +51,7 @@
   <span class="muted">every message is a Unit · each cell one word, or a colour you paint</span>
   <span class="grow"></span>
   <span class="status" id="status"></span>
+  <label class="chk" title="Draw the cubes on screens of unipixels, as in Unit Arcade (F2)"><input type="checkbox" id="unipixels"> unipixels</label>
   <a href="/">viewer</a>
 </header>
 <main>
@@ -79,6 +80,7 @@
     <ul class="thread" id="thread"></ul>
   </section>
 </main>
+<script src="/unipixel.js"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -130,6 +132,7 @@ for (let i = 0; i < CELLS; i++) {
 class Cube {
   constructor(canvas, tip, { onPick } = {}) {
     Object.assign(this, { canvas, tip, onPick, yaw: -0.65, pitch: 0.5, zoom: 1.6, drag: null, hover: -1, queued: false });
+    this.screen = new Unipixel.Screen(canvas);
     this.cells = []; this.styles = [];
     this.px = new Float32Array(CELLS); this.py = new Float32Array(CELLS); this.pz = new Float32Array(CELLS);
     this.size = new Float32Array(CELLS); this.order = Array.from({ length: CELLS }, (_, i) => i);
@@ -184,24 +187,23 @@ class Cube {
     if (cv.width !== w || cv.height !== hh) { cv.width = w; cv.height = hh; }
     this.project();
     ctx.clearRect(0, 0, cv.width, cv.height);
+    const pen = Unipixel.pen(cv, this.screen), ink = pen.dark ? '255,255,255' : '0,0,0';
     for (const i of this.order) {
       const inside = XYZ[i * 3] < this.span && XYZ[i * 3 + 1] < this.span && XYZ[i * 3 + 2] < this.span;
       if (!inside) continue;
       const s = this.size[i], st = this.styles[i];
       if (!st || !st.fill) {                    // an empty cell, or whitespace: a faint dot
         const d = Math.max(1, s * (st ? 0.3 : 0.16));
-        ctx.fillStyle = st ? '#0000003a' : '#0000001a';
-        ctx.fillRect(this.px[i] - d / 2, this.py[i] - d / 2, d, d);
+        pen.rect(this.px[i] - d / 2, this.py[i] - d / 2, d, d, `rgba(${ink},${st ? 0.23 : 0.1})`);
         continue;
       }
-      ctx.fillStyle = st.fill;
-      ctx.fillRect(this.px[i] - s / 2, this.py[i] - s / 2, s, s);
+      pen.rect(this.px[i] - s / 2, this.py[i] - s / 2, s, s, st.fill);
     }
     if (this.hover >= 0) {
       const i = this.hover, s = this.size[i];
-      ctx.strokeStyle = '#111'; ctx.lineWidth = 2 * dpr;
-      ctx.strokeRect(this.px[i] - s / 2, this.py[i] - s / 2, s, s);
+      pen.frame(this.px[i] - s / 2, this.py[i] - s / 2, s, s, pen.dark ? '#fff' : '#111', 2 * dpr);
     }
+    pen.end();
   }
   pick(ev, any = false) {
     const r = this.canvas.getBoundingClientRect(), dpr = this.canvas.width / r.width;
@@ -247,6 +249,7 @@ const youCube = new Cube($('you'), $('youTip'), {
   },
 });
 const claudeCube = new Cube($('claude'), $('claudeTip'));
+Unipixel.bind($('unipixels'), () => { for (const c of [youCube, claudeCube]) { c.screen.reset(); c.redraw(); } });
 
 function showDraft() {
   const cells = draftCells();

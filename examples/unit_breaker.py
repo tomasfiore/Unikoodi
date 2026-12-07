@@ -50,6 +50,7 @@ from unitgame import (
     save_records,
     unit_lines,
 )
+from unitpixel import BLUE, CYAN, DIM_TEXT, GREEN, MAGENTA, RED, SHADOW, TEXT, YELLOW
 
 from unikoodi import Unit
 
@@ -511,6 +512,135 @@ def draw(scr, game: tuple):
         scr.dialog(13, f"LEVEL {level + 1}", [f"cleared! +{LEVEL_BONUS} per life" if cleared else "",
                                               "" if get(s, "auto") else "space launch"])
 
+
+
+# ---------------------------------------------------------------------------
+# The unipixel screen: the same game drawn straight onto the grid in full colour
+# ---------------------------------------------------------------------------
+
+HP_RGB = {1: (64, 196, 232), 2: (84, 210, 112), 3: (250, 200, 64), 4: (206, 96, 222), 5: (236, 72, 72)}
+
+
+def _lighter(rgb, k: float) -> tuple:
+    return tuple(min(255.0, c + (255 - c) * k) for c in rgb)
+
+
+def _darker(rgb, k: float) -> tuple:
+    return tuple(c * (1 - k) for c in rgb)
+
+
+def _brick(pen, x: float, y: float, rgb):
+    """A block: bevelled, lit from above, with a glint at its corner."""
+    pen.rect(x + 0.1, y + 0.1, x + 4.9, y + 0.9, rgb)
+    pen.rect(x + 0.1, y + 0.1, x + 4.9, y + 0.3, _lighter(rgb, 0.5))
+    pen.rect(x + 0.1, y + 0.7, x + 4.9, y + 0.9, _darker(rgb, 0.45))
+    pen.rect(x + 4.7, y + 0.1, x + 4.9, y + 0.9, _darker(rgb, 0.3))
+    pen.rect(x + 0.35, y + 0.3, x + 0.75, y + 0.42, (255, 255, 255))
+
+
+def pixels(fr, game: tuple):
+    """The game on the unipixel grid: the field as a square, the panel beside it."""
+    s, blocks, sparks, records = game
+    x0, y0, side = fr.square()
+    u = side / SIDE
+    pen = fr.plane(x0, y0, u, clip=(x0, y0, x0 + side, y0 + side))
+    pen.gradient(0, 0, SIDE, SIDE, (30, 36, 84), (14, 18, 46))
+    for k in range(1, 5):                                     # the field Unit's 5 x 5 branches, faintly
+        pen.rect(5 * k - 0.5 / u, 0, 5 * k + 0.5 / u, SIDE, (60, 72, 120), 0.35)
+        pen.rect(0, 5 * k - 0.5 / u, SIDE, 5 * k + 0.5 / u, (60, 72, 120), 0.35)
+
+    layer = fr.layer()
+    bricks = pen.on(layer)
+    for i, (hp, spark) in enumerate(zip(blocks.values(), sparks.values())):
+        x, y = (i // 5 % 5) * 5, (i // 25) * 5 + i % 5
+        if hp:
+            _brick(bricks, x, y, (255, 255, 255) if spark >= 4 else HP_RGB[hp])
+        elif spark:                                           # a broken block crumbles and falls
+            fall = (5 - spark) * 0.25
+            for k in range(7):
+                fx = x + 0.3 + (k * 0.71 % 1) * 4.4
+                fy = y + 0.2 + (k * 0.37 % 1) * 0.6 + fall * (1 + k % 3)
+                size = 0.15 + 0.06 * spark
+                bricks.rect(fx, fy, fx + size * 2, fy + size, (250, 210, 120))
+    fr.stamp(layer)
+
+    if not get(s, "stuck"):                                   # the ball's trail
+        pen.disc(get(s, "trail2_x") + 0.5, get(s, "trail2_y") + 0.5, 0.28, YELLOW, 0.3)
+        pen.disc(get(s, "trail_x") + 0.5, get(s, "trail_y") + 0.5, 0.36, YELLOW, 0.55)
+    bx, by = get(s, "ball_x") + 0.5, get(s, "ball_y") + 0.5
+    pen.disc(bx, by, 1.0, (255, 240, 200), 0.2)               # its glow
+    layer = fr.layer()
+    sprite = pen.on(layer)
+    sprite.disc(bx, by, RADIUS, (250, 250, 255))
+    sprite.disc(bx - 0.14, by - 0.14, 0.15, (255, 255, 255))
+    sprite.disc(bx + 0.12, by + 0.14, 0.14, (190, 196, 220))
+    slate = get(s, "slate")
+    top, bottom = SLATE_Y + 0.05, SLATE_Y + 0.55
+    sprite.rect(slate + 0.25, top, slate + SLATE - 0.25, bottom, (70, 190, 110))
+    sprite.disc(slate + 0.25, (top + bottom) / 2, 0.25, (70, 190, 110))
+    sprite.disc(slate + SLATE - 0.25, (top + bottom) / 2, 0.25, (70, 190, 110))
+    sprite.rect(slate + 0.25, top, slate + SLATE - 0.25, top + 0.15, (170, 240, 190))
+    sprite.rect(slate + 0.25, bottom - 0.12, slate + SLATE - 0.25, bottom, (30, 110, 60))
+    fr.stamp(layer)
+    for k in range(0, int(side), 6):                         # the open floor: a dashed red line
+        fr.rect(x0 + k, y0 + side, x0 + k + 3, y0 + side + 1, RED)
+
+    alert = get(s, "alert")
+    border = BLUE
+    if alert and alert // 4 % 2 == 0:
+        border = RED if get(s, "alert_kind") == LOST else GREEN
+    fr.frame(x0 - 1, y0 - 1, x0 + side + 1, y0 + side, border)
+    _panel(fr, x0 + side + max(4, x0 + 2), s, blocks, records)
+    _dialogs(fr, x0, x0 + side, y0 + side // 3, s, records)
+
+
+def _panel(fr, x, s, blocks, records):
+    width = fr.cols - x - 2
+    level, lives, score = get(s, "level"), get(s, "lives"), get(s, "score")
+    fr.text(x, 3, "UNIT BREAKER", YELLOW, shadow=SHADOW)
+    size = 3 if fr.text_width("0000", 3) <= width else 2
+    fr.text(x, 13, f"{min(score, 9999):04d}", GREEN, size, shadow=(0, 30, 10))
+    y = 14 + 5 * size + 5
+    fr.text(x, y, f"LEVEL {level + 1} OF {len(LEVELS)}", TEXT)
+    for k in range(MAX_LIVES):                                # lives: little balls
+        fr.disc(x + 3 + k * 8, y + 11, 2.6, RED if k < lives else (60, 40, 50))
+    y = fr.lines(x, y + 18, [(f"BLOCKS LEFT {blocks_left(blocks)}", TEXT)], width)
+    share = (speed_for(s) - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)
+    fr.text(x, y, "SPEED", DIM_TEXT)
+    fr.rect(x + 24, y + 1, x + width, y + 4, (40, 46, 64))
+    fr.rect(x + 24, y + 1, x + 24 + max(2, (width - 24) * share), y + 4, RED if share > 0.7 else YELLOW)
+    combo = get(s, "combo")
+    items = [(f"RECORD {RECORDS.get(records, 'breaker_score')}", GREEN),
+             (f"COMBO X{combo}", MAGENTA) if combo > 1 and not get(s, "stuck") else None, None,
+             ("A D / MOUSE  MOVE", BLUE), ("SPACE  LAUNCH", BLUE), ("P PAUSE", BLUE), ("U UNITS", BLUE),
+             ("Q MENU", BLUE)]
+    y = fr.lines(x, y + 9, items, width)
+    show = get(s, "show")
+    lines = (unit_lines(s, STATE.size, f"state Unit · {STATE.size} cells") if show == 1
+             else blocks_lines(blocks) if show == 2 else [])
+    fr.lines(x, y + 3, [(line, CYAN if i == 0 else TEXT) for i, line in enumerate(lines)], width)
+
+
+def _dialogs(fr, x0, x1, y, s, records):
+    screen, level = get(s, "screen"), get(s, "level")
+    record = RECORDS.get(records, "breaker_score")
+    best = ["", "NEW RECORD!"] if get(s, "new_best") else []
+    if screen == TITLE:
+        fr.dialog(x0, x1, y, "UNIT BREAKER", ["SPACE  PLAY", "C  WATCH THE COMPUTER", "Q  QUIT", "",
+                                              f"RECORD {record} · LEVEL {RECORDS.get(records, 'breaker_level')}"
+                                              if record else "NO RECORD YET"])
+    elif screen == PAUSED:
+        fr.dialog(x0, x1, y, "PAUSED", ["P  CONTINUE", "Q  MENU"])
+    elif screen == OVER:
+        fr.dialog(x0, x1, y, "GAME OVER", [f"SCORE {get(s, 'score')} · LEVEL {level + 1}", *best, "",
+                                           "SPACE  PLAY AGAIN", "Q  MENU"], RED)
+    elif screen == WON:
+        fr.dialog(x0, x1, y, "ALL CLEARED!", [f"SCORE {get(s, 'score')}", f"INCL. {WIN_BONUS} PER LIFE LEFT",
+                                              *best, "", "SPACE  PLAY AGAIN", "Q  MENU"], GREEN)
+    elif get(s, "stuck") and get(s, "flash"):
+        cleared = get(s, "alert_kind") == CLEARED and get(s, "alert")
+        fr.dialog(x0, x1, y, f"LEVEL {level + 1}", [f"CLEARED! +{LEVEL_BONUS} PER LIFE" if cleared else "",
+                                                    "" if get(s, "auto") else "SPACE  LAUNCH"])
 
 # ---------------------------------------------------------------------------
 

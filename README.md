@@ -76,6 +76,7 @@ from unikoodi import Colour, Unit
 u = Unit.from_values([3, True, 0.5, "a", None, Colour.parse("#ff8800"), 10**12])
 u.values()[:7]               # [3, True, 0.5, 'a', None, Colour('#ff8800'), 1000000000000]
 u.value((0, 1)); u.with_value((0, 1), False); u[5]           # by path or by index
+u.with_values_at({0: 4, 3: "b"})   # many cells changed at once: one new Unit, not one per cell
 u.map(lambda v: v + 1 if type(v) is int else v)
 u.kinds()                    # {'int': 2, 'bool': 1, 'unorm': 1, 'word': 1, 'empty': 1, 'colour': 1}
 ```
@@ -261,10 +262,13 @@ python examples/unit_racer.py --lengths 2                     # a shorter race: 
 ```
 
 **Unit Hopper** ([`examples/unit_hopper.py`](examples/unit_hopper.py)) is an endless runner for
-when the network is down: a little cube hops crystals and ducks drones on a plain that keeps
-getting faster. Its state (height, vertical speed, distance run in field cells) and its four
-obstacle slots are Units, and every frame is a depth-10 field Unit with hills and clouds
-drifting behind at their own speeds. Space, ↑ or W jumps; ↓ or S ducks.
+when the network is down: a moose runs along the shore of a Finnish lake, hopping saplings,
+spruces and woodpiles, then mosquitoes, and ducking loons, on a shore that keeps getting faster.
+Behind it the lake lies still, the far shore's spruce forest and its red sauna cabin mirrored in
+it; the sun sets red, and the night brings the moon, stars and northern lights. Its state
+(height, vertical speed, distance run in field cells) and its four obstacle slots are Units, and
+every frame is a depth-10 field Unit with the far shore and clouds drifting behind at their own
+speeds. Space, ↑ or W jumps; ↓ or S ducks.
 
 ```bash
 python examples/unit_hopper.py         # a menu: play, or watch the computer
@@ -304,6 +308,21 @@ python examples/unit_kart.py                     # a menu over a race the comput
 python examples/unit_kart.py --screen unipixel --track 2
 python examples/unit_kart.py --demo              # a computer race, printed as ASCII frames
 ```
+
+**Unipixels everywhere.** `F2` (or the PIX button on a touch screen) turns the whole arcade, the
+chooser and every game, into a screen of unipixels ([`examples/unitpixel.py`](examples/unitpixel.py)):
+square cells, each with a colour and an opacity, laid over the previous frame at that opacity like
+an LED panel with a little phosphor glow (a moving ball leaves a short trail). Every game draws its
+own unipixel screen straight onto the grid, about 200 cells across, rather than shrinking its
+ordinary one: Unit Kart from its 3D engine, the others in 2D with `Pixels` (shapes, gradients and
+a 3 × 5 pixel font, in any colour and opacity). Sprites are drawn apart and laid on with a dark
+outline, and they and the text stay crisp while the scenery is dithered. So Hopper shows the lake
+shore across the whole screen in full colour, Chess has pixel-art pieces on a wooden board, the
+Racer follows your car with a camera over the textured track and a minimap, and Breaker, Rally
+and the chooser are lit and shaded. Every frame is a Unit of palette codes, and the codes index
+a palette Unit of 1 920 `Colour` cells (240 colours, each at 8 opacities). The switch is shared,
+so it stays on from game to game; `examples/unitscreen.py` draws a picture of your monitor (or
+any picture) the same way.
 
 **Sound and gamepads.** Every game in the arcade has sound effects, all synthesized in
 [`examples/unitsound.py`](examples/unitsound.py) from tones, sweeps and noise (there are no sound

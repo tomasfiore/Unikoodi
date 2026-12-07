@@ -16,7 +16,7 @@ OUT=build/unit-arcade
 rm -rf "$STAGE" "$OUT"
 mkdir -p "$STAGE/examples/fonts" "$STAGE/unikoodi" "$STAGE/library/chess/morphy" "$STAGE/library/chess/games"
 cp web/main.py "$STAGE/main.py"
-cp examples/{unitgame,unit_arcade,unit_breaker,unit_racer,unit_rally,unit_chess,unit_morphy,unit_hopper,unit_kart,unitsound,unitpad,unittouch}.py "$STAGE/examples/"
+cp examples/{unitgame,unit_arcade,unit_breaker,unit_racer,unit_rally,unit_chess,unit_morphy,unit_hopper,unit_kart,unitsound,unitpad,unittouch,unitpixel}.py "$STAGE/examples/"
 cp src/unikoodi/{__init__,cells,unit}.py "$STAGE/unikoodi/"
 FONTS=${FONTS:-/usr/share/fonts/truetype/dejavu}
 cp "$FONTS/DejaVuSansMono.ttf" "$FONTS/DejaVuSans.ttf" "$STAGE/examples/fonts/"

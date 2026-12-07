@@ -49,6 +49,7 @@ import time
 
 import numpy as np
 from unitgame import GLYPHS, RECORDS, Layout, font_file, load_records, save_records, unit_lines
+from unitpixel import DIM_TEXT, RED, SCREEN, SHADOW, TEXT, YELLOW, Pixels
 
 from unikoodi import Unit
 from unikoodi.cells import Colour
@@ -862,10 +863,210 @@ def _touch_layouts():
     from unittouch import BACK, PAUSE, Button, dpad, top
     race = [Button("left", "steer_left", "<"), Button("right", "steer_right", ">"),
             Button("up", "a", "GAS"), Button("down", "b", "BRAKE")] + top(BACK, PAUSE, ("NEW", "K_n", "n"),
-                                                                       ("U", "K_u", "u"))
+                                                                       ("U", "K_u", "u"), ("PIX", "K_F2", ""))
     menu = dpad(Button("go", "a", "GO", held=False, key="K_RETURN", char="\r"),
                 Button("players", "b", "1P/2P", held=False), horizontal_only=True, keys=True) + top(BACK)
     return race, menu
+
+
+# ---------------------------------------------------------------------------
+# The unipixel screen: a camera over the track, drawn straight onto the grid
+# ---------------------------------------------------------------------------
+
+PAD = 320                                         # grass around the monitor, so the camera can look past it
+_TEXTURE: dict = {}
+
+
+def track_picture(track: Unit) -> np.ndarray:
+    """The track as a textured RGB picture (with PAD pixels of grass round it): stripes mown in
+    the grass, grain in the tarmac and sand, light and shade in the trees. Made once a track."""
+    key = id(track)
+    if key not in _TEXTURE:
+        _TEXTURE.clear()
+        lut = palette_lut().astype(np.float32)
+        codes = np.frombuffer(track.text.encode("ascii"), np.uint8)[PIXEL_ORDER]
+        rgb = lut[codes]                                       # the table is indexed by character code
+        ys, xs = np.mgrid[0:SIDE, 0:SIDE]
+        grain = np.random.default_rng(3).random((SIDE, SIDE)).astype(np.float32) - 0.5
+        grass = np.isin(codes, np.frombuffer(b"gh", np.uint8))
+        stripes = np.where(((xs + ys) // 14) % 2 == 0, 1.07, 0.94).astype(np.float32)
+        shade = np.where(grass, stripes + 0.08 * grain, 1 + 0.1 * grain)
+        trees = np.isin(codes, np.frombuffer(b"tu", np.uint8))
+        shade = np.where(trees, 1 + 0.35 * grain, shade)
+        rgb = np.clip(rgb * shade[..., None], 0, 255)
+        out = np.empty((SIDE + 2 * PAD, SIDE + 2 * PAD, 3), np.float32)
+        out[:] = lut[ord("g")] * 0.85
+        out[PAD:PAD + SIDE, PAD:PAD + SIDE] = rgb
+        _TEXTURE[key] = out
+    return _TEXTURE[key]
+
+
+CAR_RGB = {str(n): COLOURS[str(n)] for n in range(1, 5)}
+
+
+def _car(pen, x: float, y: float, angle: float, rgb, shadow: bool = False):
+    """A car seen from above: its body, cabin and windscreen, headlights at the front."""
+    ca, sa = math.cos(angle), math.sin(angle)
+
+    def box(a0, a1, c0, c1):
+        return [(x + a * ca - c * sa, y + a * sa + c * ca) for a, c in ((a0, c0), (a1, c0), (a1, c1), (a0, c1))]
+
+    if shadow:
+        pen.poly([(px + 2, py + 3) for px, py in box(-7, 7, -4, 4)], (0, 0, 0), 0.35)
+        return
+    pen.poly(box(-7, 7, -4, 4), rgb)
+    pen.poly(box(-5.5, 3.5, -3, 3), tuple(c * 0.75 for c in rgb))               # the cabin
+    pen.poly(box(0.5, 3.5, -3, 3), (40, 50, 74))                                 # the windscreen
+    pen.poly(box(-5.5, -4, -2.6, 2.6), (40, 50, 74))                             # the rear window
+    for side in (-3, 2):
+        pen.poly(box(6, 7, side, side + 1), (255, 250, 210))                     # headlights
+
+
+def pixels(fr, game: Racer, autopilot: bool = False, paused: bool = False, menu=None, records=None,
+           units: bool = False):
+    """The race on the unipixel grid: a camera following your car (both cars, for two players)
+    two monitor pixels to a unipixel, then the race's standings and a map over it."""
+    picture = track_picture(game.track)
+    cars = [car_values(c) for c in game.cars]
+    r = RACE.read(game.race)
+    people = cars[:game.players]
+    cx = sum(c["x"] for c in people) / len(people)
+    cy = sum(c["y"] for c in people) / len(people)
+    k = 2.0
+    if game.players == 2:                                       # zoom out to keep both in view
+        spread = max(abs(people[0]["x"] - people[1]["x"]) / (fr.cols - 30),
+                     abs(people[0]["y"] - people[1]["y"]) / (fr.rows - 30))
+        k = min(4.0, max(2.0, spread))
+    w, h = fr.cols * k, fr.rows * k
+    left = min(max(cx - w / 2, -PAD + 1), SIDE + PAD - w - 1)
+    top = min(max(cy - h / 2, -PAD + 1), SIDE + PAD - h - 1)
+    xs = (left + PAD + (np.arange(fr.cols) + 0.5) * k).astype(int).clip(0, SIDE + 2 * PAD - 2)
+    ys = (top + PAD + (np.arange(fr.rows) + 0.5) * k).astype(int).clip(0, SIDE + 2 * PAD - 2)
+    view = (picture[ys][:, xs] + picture[ys + 1][:, xs] + picture[ys][:, xs + 1] + picture[ys + 1][:, xs + 1]) / 4
+    fr.rgb[:] = view
+    fr.alpha[:] = 1.0
+    pen = fr.plane(-left / k, -top / k, 1 / k)
+    for n in reversed(range(len(cars))):
+        c = cars[n]
+        _car(pen, c["x"], c["y"], c["angle"], None, shadow=True)
+    for n in reversed(range(len(cars))):                        # you are drawn on top
+        c = cars[n]
+        layer = fr.layer()
+        _car(pen.on(layer), c["x"], c["y"], c["angle"], CAR_RGB[str(n + 1)])
+        fr.stamp(layer)
+    _lights(fr, r)
+    _hud(fr, game, cars, r, autopilot, units)
+    _minimap(fr, game, cars)
+    if menu:
+        players, difficulty = menu
+        engines, skill = DIFFICULTIES[difficulty]
+        fr.dialog(0, fr.cols, fr.rows // 5, "UNIT RACER", [
+            f"PLAYERS: {players}   (1 / 2)", f"DRIVERS: < {difficulty} >",
+            f"ENGINES {engines[0]:.0%} · CORNERING {skill:.0%}",
+            "P1 ARROWS · P2 WASD" if players == 2 else "ARROWS OR WASD DRIVE", "", "ENTER: RACE"])
+    elif paused:
+        fr.dialog(0, fr.cols, fr.rows // 3, "PAUSED", ["P TO GO ON"])
+    elif r["phase"] >= 2:
+        fr.dialog(0, fr.cols, fr.rows // 6, *_results(game, cars, r, records))
+
+
+def _lights(fr, r):
+    """The start lights: red, red, red... then green."""
+    if not (r["phase"] == 0 or (r["phase"] == 1 and r["clock"] < FPS)):
+        return
+    lit = 0 if r["phase"] == 1 else 3 - min(3, 1 + r["countdown"] // FPS)
+    size, gap = 7, 18
+    x0 = fr.cols / 2 - gap * 1.5
+    fr.rect(x0 - 6, 34, x0 + gap * 3 - 6 + 6, 34 + 2 * size + 6, (16, 16, 22))
+    for i in range(3):
+        on = r["phase"] == 1 or i <= lit
+        colour = (80, 230, 110) if r["phase"] == 1 else (240, 60, 50) if on else (60, 24, 24)
+        if on:
+            fr.disc(x0 + i * gap + gap / 2 - 3, 34 + size + 3, size + 3, colour, 0.3)
+        fr.disc(x0 + i * gap + gap / 2 - 3, 34 + size + 3, size, colour)
+
+
+def _hud(fr, game, cars, r, autopilot, units):
+    """Time and drivers at the top left, your place and laps at the top right, the standings,
+    and your speed (and whether the road counts) at the bottom."""
+    box = (8, 10, 20)
+    lines = [("UNIT RACER", YELLOW), (f"TIME {clock_text(r['clock'])}", TEXT),
+             (f"{LEVELS[r['level']]} DRIVERS", DIM_TEXT)]
+    fr.rect(2, 2, 4 + max(fr.text_width(t) for t, _ in lines) + 6, 5 + 7 * len(lines), box, 0.6)
+    fr.lines(5, 5, lines)
+    y = 5 + 7 * len(lines) + 4
+    rows = []
+    for i, place in enumerate(PLACES):
+        n = r[place]
+        c = cars[n - 1]
+        done = clock_text(c["finish"]) if c["finished"] else f"{road_share(c, r):.0%} L{c['lap']}"
+        rows.append((n, f"{i + 1} {game.names[n - 1][:7]:<7} {done}"))
+    width = max(fr.text_width(t) for _, t in rows) + 14
+    fr.rect(2, y - 3, width, y + 7 * len(rows), box, 0.6)
+    for i, (n, text) in enumerate(rows):
+        fr.rect(5, y + 7 * i, 9, y + 7 * i + 5, CAR_RGB[str(n)])
+        fr.text(12, y + 7 * i, text, TEXT)
+    for n in range(game.players):                               # your place, laps, road and speed
+        you = cars[n]
+        place = ORDINAL[game.place(n + 1)].upper()
+        size = 3 if game.players == 1 else 2
+        right = fr.cols - 4 - (n * (fr.cols // 3))
+        tw = fr.text_width(place, size)
+        fr.rect(right - max(tw, 52) - 5, 2, right + 2, 13 + 5 * size + 10, box, 0.6)
+        fr.text(right - tw, 5, place, CAR_RGB[str(n + 1)], size, shadow=SHADOW)
+        fr.text(right - 52, 9 + 5 * size, f"LAP {you['lap']}", TEXT)
+        bar = 52 * road_share(you, r)
+        fr.rect(right - 52, 16 + 5 * size, right, 19 + 5 * size, (40, 48, 70))
+        fr.rect(right - 52, 16 + 5 * size, right - 52 + bar, 19 + 5 * size, CAR_RGB[str(n + 1)])
+        on_road = surface(game.track, you["x"], you["y"]) in ROAD
+        speed = f"{abs(you['speed']) * VMAX:3.0f} PX/S" + ("  AUTOPILOT" if autopilot and n == 0 else "")
+        y = fr.rows - 8 - 8 * (game.players - 1 - n)
+        fr.text(4, y, speed, TEXT, shadow=SHADOW)
+        if not on_road and not you["finished"]:
+            fr.text(4 + fr.text_width(speed) + 8, y, "OFF ROAD: NOT COUNTING", RED, shadow=SHADOW)
+    if units:
+        car, controls = game.cars[0], game.controls[0]
+        lines = (unit_lines(car, CAR.size, "your car Unit") + unit_lines(controls, CONTROLS.size, "controls Unit")
+                 + unit_lines(game.race, RACE.size, "race Unit"))
+        y0 = 70
+        fr.rect(2, y0 - 3, fr.cols * 2 // 3, min(fr.rows - 12, y0 + 7 * len(lines)), box, 0.8)
+        fr.lines(5, y0, [(line, TEXT if not line.startswith(" ") else DIM_TEXT) for line in lines],
+                 fr.cols * 2 // 3 - 8)
+
+
+def _minimap(fr, game, cars):
+    """The whole circuit, small, at the bottom right, with every car on it."""
+    size = max(30, min(fr.rows // 3, fr.cols // 4))
+    picture = track_picture(game.track)
+    at = (PAD + (np.arange(size) + 0.5) * SIDE / size).astype(int)
+    small = picture[at][:, at]
+    x0, y0 = fr.cols - size - 3, fr.rows - size - 3
+    fr.rect(x0 - 1, y0 - 1, x0 + size + 1, y0 + size + 1, (8, 10, 20))
+    fr.mask(x0, y0, np.ones((size, size), bool), small * 0.8)
+    for n in reversed(range(len(cars))):
+        c = cars[n]
+        px, py = x0 + c["x"] / SIDE * size, y0 + c["y"] / SIDE * size
+        r = 2.5 if n < game.players else 2
+        fr.rect(px - r - 1, py - r - 1, px + r + 1, py + r + 1, (8, 10, 20))
+        fr.rect(px - r, py - r, px + r, py + r, CAR_RGB[str(n + 1)])
+
+
+def _results(game, cars, r, records):
+    if game.players == 1:
+        head = f"YOU FINISHED {ORDINAL[game.place()].upper()}" if cars[0]["finished"] else "RACE OVER"
+    else:
+        winner = min((1, 2), key=game.place)
+        head = f"{game.names[winner - 1]} BEATS {game.names[2 - winner]}"
+    lines = []
+    for i, place in enumerate(PLACES):
+        c = cars[r[place] - 1]
+        done = f"{clock_text(c['finish'])}  {c['lap']} LAPS" if c["finished"] else f"{road_share(c, r):.0%}"
+        lines.append(f"{i + 1}. {game.names[r[place] - 1]:<7} {done}")
+    if game.players == 1 and records is not None:
+        best = RECORDS.get(records, "racer_best")
+        lines.append(f"RECORD {clock_text(best) if best else '-'} · WINS {RECORDS.get(records, 'racer_wins')}")
+    lines += ["", "ENTER AGAIN · N NEW TRACK · M MENU"]
+    return head, lines, YELLOW
 
 
 async def play(pygame, surface=None, seed: int = 1, lengths: int = LENGTHS, frames: int | None = None,
@@ -920,6 +1121,9 @@ async def play(pygame, surface=None, seed: int = 1, lengths: int = LENGTHS, fram
             if event.key == pygame.K_F8:
                 audio.toggle()
                 continue
+            if event.key == pygame.K_F2:
+                SCREEN.toggle()
+                continue
             if menu:                                   # choosing players and difficulty
                 if event.key in (pygame.K_1, pygame.K_KP1, pygame.K_2, pygame.K_KP2):
                     players = 2 if event.key in (pygame.K_2, pygame.K_KP2) else 1
@@ -961,6 +1165,11 @@ async def play(pygame, surface=None, seed: int = 1, lengths: int = LENGTHS, fram
                 audio.play(*sounds(before, snapshot(game)))
                 win.records = game.record(win.records)
             win.draw(autopilot, paused)
+        if SCREEN.on:                                  # unipixels (F2): the race drawn onto the grid
+            fr = Pixels(*SCREEN.native(*win.surface.get_size())[:2], BACKGROUND)
+            pixels(fr, game, autopilot, paused, (players, difficulty) if menu else None, win.records, win.units)
+            win.surface.fill((0, 0, 0))
+            SCREEN.show(pygame, win.surface, fr)
         touch.draw()
         pygame.display.flip()
         frame += 1

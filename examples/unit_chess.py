@@ -29,13 +29,17 @@ Morphy a set number of times a game (ALLOWANCE, 5 each), and each H then covers 
 from __future__ import annotations
 
 import argparse
+import math
 import random
 import re
+import sys
 import threading
 import time
 from pathlib import Path
 
+import numpy as np
 from unitgame import RECORDS, WEB, Layout, load_records, pressed, run, save_records
+from unitpixel import BLUE, CYAN, GREEN, MAGENTA, RED, SHADOW, TEXT, WHITE, YELLOW
 
 from unikoodi import Unit
 from unikoodi.cells import encode_v1
@@ -484,46 +488,113 @@ if WEB:   # a browser has no threads: the search runs between frames, so it is k
     ADVICE_LIMITS = (4, 1.5, 0)
 
 
-def _background(target, *args):
-    """Run target(*args) in a thread, so the board keeps drawing; inline in a browser."""
-    if WEB:
-        target(*args)
-    else:
-        threading.Thread(target=target, args=args, daemon=True).start()
+_POOL = None
+
+
+def _pool():
+    """Two worker processes for the engines (made the first time they are needed): thinking in
+    them leaves this process to draw, where a thread would compete with the drawing for the
+    interpreter. Two, so a search left over from a finished game holds nothing up."""
+    global _POOL
+    if _POOL is None:
+        import atexit
+        import concurrent.futures
+        import multiprocessing
+        # fork on Linux (nothing to re-import; the workers only compute, never touch the window),
+        # spawn elsewhere
+        method = "fork" if sys.platform == "linux" else "spawn"
+        _POOL = concurrent.futures.ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context(method))
+        atexit.register(_stop_pool)
+    return _POOL
+
+
+def _stop_pool():
+    """At exit: stop the workers at once (a search still running is of no use now)."""
+    if _POOL is not None:
+        for process in list(getattr(_POOL, "_processes", {}).values()):
+            process.terminate()
+        _POOL.shutdown(wait=False, cancel_futures=True)
+
+
+class _Job:
+    """Work done elsewhere: in a worker process, in a thread if processes cannot be had, or at
+    once in a browser (which has neither)."""
+
+    def __init__(self, fn, *args):
+        self.future, self.result, self.finished = None, None, False
+        if WEB:
+            self.result, self.finished = fn(*args), True
+            return
+        try:
+            self.future = _pool().submit(fn, *args)
+        except Exception:                                  # no processes here: a thread will do
+            threading.Thread(target=self._run, args=(fn, *args), daemon=True).start()
+
+    def _run(self, fn, *args):
+        self.result, self.finished = fn(*args), True
+
+    def done(self) -> bool:
+        if self.future is not None and not self.finished and self.future.done():
+            try:
+                self.result = self.future.result()
+            except Exception:                              # a worker lost: think here instead
+                self.future = None
+                threading.Thread(target=self._run, args=self._retry, daemon=True).start()
+                return False
+            self.finished = True
+        return self.finished
+
+
+def _think(pos: Unit, level: int, history: tuple):
+    if level == MORPHY:
+        import unit_morphy  # the Morphy-style engine
+        return unit_morphy.engine().best_move(pos, history)
+    return best_move(pos, level, history)
+
+
+def _advise(pos: Unit, history: tuple, who: str) -> list:
+    if who == "Morphy":
+        import unit_morphy
+        return unit_morphy.engine().recommend(pos, history, ADVICE)
+    ranked = ranked_moves(pos, 4, history, limits=ADVICE_LIMITS)
+    return [(m, score_text(score)) for score, m in ranked[:ADVICE]]
+
+
 ALLOWANCE = {"engine": 5, "Morphy": 5}        # limited advice: asks per player, game and adviser
 
 
 class Adviser:
-    """Recommends the best ADVICE moves for the side to move, in a thread: [(move, note)]."""
+    """Recommends the best ADVICE moves for the side to move, in a worker: [(move, note)]."""
 
     def __init__(self, pos: Unit, history: tuple, who: str):
-        self.pos, self.who, self.options, self.done = pos, who, [], False
-        _background(self._run, history)
+        self.pos, self.who = pos, who
+        self._job = _Job(_advise, pos, history, who)
+        self._job._retry = (_advise, pos, history, who)
 
-    def _run(self, history):
-        if self.who == "Morphy":
-            import unit_morphy
-            self.options = unit_morphy.engine().recommend(self.pos, history, ADVICE)
-        else:
-            ranked = ranked_moves(self.pos, 4, history, limits=ADVICE_LIMITS)
-            self.options = [(m, score_text(score)) for score, m in ranked[:ADVICE]]
-        self.done = True
+    @property
+    def done(self) -> bool:
+        return self._job.done()
+
+    @property
+    def options(self) -> list:
+        return self._job.result if self._job.done() else []
 
 
 class Thinker:
-    """Runs best_move in a thread so the board keeps drawing; the result names its position."""
+    """Runs best_move in a worker so the board keeps drawing; the result names its position."""
 
     def __init__(self, pos: Unit, level: int, history: tuple):
-        self.pos, self.move, self.done = pos, None, False
-        _background(self._run, level, history)
+        self.pos = pos
+        self._job = _Job(_think, pos, level, history)
+        self._job._retry = (_think, pos, level, history)
 
-    def _run(self, level, history):
-        if level == MORPHY:
-            import unit_morphy  # the Morphy-style engine
-            self.move = unit_morphy.engine().best_move(self.pos, history)
-        else:
-            self.move = best_move(self.pos, level, history)
-        self.done = True
+    @property
+    def done(self) -> bool:
+        return self._job.done()
+
+    @property
+    def move(self):
+        return self._job.result if self._job.done() else None
 
 
 # ---------------------------------------------------------------------------
@@ -882,38 +953,41 @@ def move_lines(moves: tuple, rows: int) -> list:
     return pairs[-rows:]
 
 
-def draw(scr, g: Game):
-    screen = get(g.ui, "screen")
-    if screen == REPLAY:
-        headers, history, moves = g.replay
-        at = get(g.ui, "replay_at")
-        pos, shown = history[at], moves[:at]
-        last = None
-        if at:
-            prev, now = history[at - 1].text[:64], pos.text[:64]
-            changed = [s for s in range(64) if prev[s] != now[s]]
-            frm = [s for s in changed if now[s] == "."]
-            to = [s for s in changed if now[s] != "."]
-            last = (frm[0] if frm else NONE, to[0] if to else NONE)
-    else:
-        pos, shown = g.pos, g.moves
-        last = (get(g.ui, "last_from"), get(g.ui, "last_to"))
-    board, white, castling, ep, half, full = parse(pos)
-    scr.board(0, 0, board, board_marks(g, pos, last), get(g.ui, "flipped"))
+def shown(g: Game) -> tuple:
+    """(the position on the board, the moves listed, the last move as (from, to)): the game's,
+    or the replayed game's at the move being looked at."""
+    if get(g.ui, "screen") != REPLAY:
+        return g.pos, g.moves, (get(g.ui, "last_from"), get(g.ui, "last_to"))
+    headers, history, moves = g.replay
+    at = get(g.ui, "replay_at")
+    pos, last = history[at], None
+    if at:
+        prev, now = history[at - 1].text[:64], pos.text[:64]
+        changed = [s for s in range(64) if prev[s] != now[s]]
+        frm = [s for s in changed if now[s] == "."]
+        to = [s for s in changed if now[s] != "."]
+        last = (frm[0] if frm else NONE, to[0] if to else NONE)
+    return pos, moves[:at], last
 
-    x = 52
-    scr.put(0, x, "U N I T   C H E S S", "yellow", True)
+
+def panel_rows(g: Game) -> list:
+    """The panel beside the board, as (row, text, colour, bold), for either screen."""
+    screen = get(g.ui, "screen")
+    pos, moves, _ = shown(g)
+    board, white, *_ = parse(pos)
+    rows = [(0, "U N I T   C H E S S", "yellow", True)]
     mode = get(g.ui, "mode")
     level = get(g.ui, "level")
     dots = "Paul Morphy" if level == MORPHY else "●" * level + "○" * (5 - level)
     if screen == REPLAY:
-        scr.put(2, x, f"{headers.get('White', '?')[:26]}", None, True)
-        scr.put(3, x, f"{headers.get('Black', '?')[:26]}", None, False)
-        scr.put(4, x, f"{headers.get('Event', '')[:20]} {headers.get('Date', '')[:4]}", "cyan")
-        scr.put(5, x, f"move {at} of {len(moves)}  {headers.get('Result', '')}", "yellow")
+        headers, _, all_moves = g.replay
+        at = get(g.ui, "replay_at")
+        rows += [(2, f"{headers.get('White', '?')[:26]}", None, True),
+                 (3, f"{headers.get('Black', '?')[:26]}", None, False),
+                 (4, f"{headers.get('Event', '')[:20]} {headers.get('Date', '')[:4]}", "cyan", False),
+                 (5, f"move {at} of {len(all_moves)}  {headers.get('Result', '')}", "yellow", False)]
     else:
-        scr.put(2, x, MODES[mode], None, True)
-        scr.put(3, x, f"computer {dots}" if mode != 3 else "", "cyan")
+        rows += [(2, MODES[mode], None, True), (3, f"computer {dots}" if mode != 3 else "", "cyan", False)]
         if g.result:
             status, colour = f"{g.result[0]} · {g.result[1]}", "green"
         elif g.thinker and not g.thinker.done and screen != TITLE:
@@ -921,38 +995,41 @@ def draw(scr, g: Game):
         else:
             status = ("White" if white else "Black") + " to move" + (" · CHECK" if in_check(board, white) else "")
             colour = "red" if in_check(board, white) else None
-        scr.put(5, x, status, colour, True)
+        rows.append((5, status, colour, True))
     advising = screen == PLAYING and get(g.ui, "advice") and not computer_to_move(g) and not g.result
     if get(g.ui, "show"):
-        lines = position_lines(pos)
-        for i, line in enumerate(lines):
-            scr.put(7 + i, x, line, "cyan" if i == 0 else None)
+        rows += [(7 + i, line, "cyan" if i == 0 else None, False) for i, line in enumerate(position_lines(pos))]
     else:
-        for i, line in enumerate(move_lines(shown, 8 if advising else 15)):
-            scr.put(7 + i, x, line)
+        rows += [(7 + i, line, None, False) for i, line in enumerate(move_lines(moves, 8 if advising else 15))]
     if advising:
         who = ADVISERS[get(g.ui, "adviser")]
-        scr.put(16, x, f"advice · {who}", "green", True)
+        rows.append((16, f"advice · {who}", "green", True))
         if g.advice is None or not g.advice.done:
-            scr.put(17, x, "thinking…", "magenta")
+            rows.append((17, "thinking…", "magenta", False))
         else:
             for n, (move, note) in enumerate(g.advice.options, 1):
-                scr.put(16 + n, x, f"{n} {san(pos, move):<7} {note}"[:28], ("green", "cyan", None)[n - 1])
-        scr.put(21, x, "1-3 play · H hide · A adviser", "blue")
+                rows.append((16 + n, f"{n} {san(pos, move):<7} {note}"[:28], ("green", "cyan", None)[n - 1], False))
+        rows.append((21, "1-3 play · H hide · A adviser", "blue", False))
     elif screen == PLAYING and not g.result and mode != 4 and not computer_to_move(g):
         if not get(g.ui, "limited"):
-            scr.put(21, x, "H: recommend moves", "blue")
+            rows.append((21, "H: recommend moves", "blue", False))
         elif asks_left(g):
-            scr.put(21, x, f"H: ask {ADVISERS[get(g.ui, 'adviser')]} ({asks_left(g)} left) · A", "blue")
+            rows.append((21, f"H: ask {ADVISERS[get(g.ui, 'adviser')]} ({asks_left(g)} left) · A", "blue", False))
         else:
-            scr.put(21, x, f"no {ADVISERS[get(g.ui, 'adviser')]} advice left · A", "red")
+            rows.append((21, f"no {ADVISERS[get(g.ui, 'adviser')]} advice left · A", "red", False))
     if screen == PLAYING and get(g.ui, "limited") and mode != 4 and not computer_to_move(g) and not g.result:
         left = " · ".join(f"{who} {get(g.ui, left_field(white, who))}" for who in ADVISERS)
-        scr.put(20, x, f"asks left: {left}", "cyan")
-    help_line = ("←/→ step · N next game · Q menu" if screen == REPLAY
-                 else "X · T back · F flip · U · Q")
-    scr.put(23, x, help_line, "blue")
+        rows.append((20, f"asks left: {left}", "cyan", False))
+    rows.append((23, "←/→ step · N next game · Q menu" if screen == REPLAY else "X · T back · F flip · U · Q",
+                 "blue", False))
+    return rows
 
+
+def dialog(g: Game):
+    """The dialog over the board, if any: (top row, title, lines, colour, width)."""
+    screen = get(g.ui, "screen")
+    level = get(g.ui, "level")
+    dots = "Paul Morphy" if level == MORPHY else "●" * level + "○" * (5 - level)
     if screen == TITLE:
         beaten = RECORDS.get(g.records, "chess_beaten")
         wins = RECORDS.get(g.records, "chess_wins")
@@ -961,20 +1038,34 @@ def draw(scr, g: Game):
             record += " · Morphy!"
         allowance = " + ".join(f"{n} {who}" for who, n in ALLOWANCE.items())
         rationed = f"L     advice: {allowance if get(g.ui, 'limited') else 'unlimited'}"
-        scr.dialog(5, "U N I T   C H E S S", ["1     play White", "2     play Black", "3     two players",
-                                              "4     watch the computer", "5     replay a master game", "",
-                                              f"← →   {dots}", rationed, "Q     quit", "", record], width=34)
-    elif screen == PROMOTE:
-        scr.dialog(9, "PROMOTE TO", ["Q queen   R rook", "B bishop  N knight", "", "X     cancel"])
-    elif screen == OVER:
+        return (5, "U N I T   C H E S S", ["1     play White", "2     play Black", "3     two players",
+                                           "4     watch the computer", "5     replay a master game", "",
+                                           f"← →   {dots}", rationed, "Q     quit", "", record], "yellow", 34)
+    if screen == PROMOTE:
+        return 9, "PROMOTE TO", ["Q queen   R rook", "B bishop  N knight", "", "X     cancel"], "yellow", 32
+    if screen == OVER:
+        mode = get(g.ui, "mode")
         result, reason = g.result
         if mode in (1, 2):
             won = (result == "1-0") == (mode == 1) and result != "½-½"
             title = "YOU WIN!" if won else "DRAW" if result == "½-½" else "THE COMPUTER WINS"
         else:
             title = {"1-0": "WHITE WINS", "0-1": "BLACK WINS"}.get(result, "DRAW")
-        scr.dialog(8, title, [f"{result} · {reason}", f"{(len(g.moves) + 1) // 2} moves", "", "space play again",
-                              "T     take back", "Q     menu"], "green")
+        return (8, title, [f"{result} · {reason}", f"{(len(g.moves) + 1) // 2} moves", "", "space play again",
+                           "T     take back", "Q     menu"], "green", 32)
+    return None
+
+
+def draw(scr, g: Game):
+    pos, _, last = shown(g)
+    board, *_ = parse(pos)
+    scr.board(0, 0, board, board_marks(g, pos, last), get(g.ui, "flipped"))
+    for row, text, colour, bold in panel_rows(g):
+        scr.put(row, 52, text, colour, bold)
+    box = dialog(g)
+    if box:
+        top, title, items, colour, width = box
+        scr.dialog(top, title, items, colour, width=width)
 
 
 def position_lines(pos: Unit) -> list:
@@ -990,6 +1081,143 @@ def position_lines(pos: Unit) -> list:
     lines.append(f" digest {pos.digest()[:16]}")
     return lines
 
+
+
+# ---------------------------------------------------------------------------
+# The unipixel screen: the board drawn straight onto the grid, with pixel-art pieces
+# ---------------------------------------------------------------------------
+
+_SPRITES = {
+    "P": ["", "", "", ".....###.....", "....#####....", "....#####....", ".....###.....", "....#####....",
+          ".....###.....", ".....###.....", "....#####....", "...#######...", "..#########..", "..#########.."],
+    "R": ["", "..##.###.##..", "..#########..", "..#########..", "...#######...", "....#####....", "....#####....",
+          "....#####....", "....#####....", "....#####....", "...#######...", "..#########..", ".###########.",
+          ".###########."],
+    "N": [".....##.#....", "....######...", "...########..", "..###.######.", ".##########..", ".####..####..",
+          ".....#####...", "....######...", "....######...", "...#######...", "...#######...", "..#########..",
+          ".###########.", ".###########."],
+    "B": ["......#......", ".....###.....", "....##.##....", "....#.###....", "....#####....", ".....###.....",
+          "....#####....", ".....###.....", ".....###.....", "....#####....", "...#######...", "..#########..",
+          ".###########.", ".###########."],
+    "Q": [".#...#.#...#.", ".##..###..##.", ".###.###.###.", "..#########..", "..#########..", "...#######...",
+          "....#####....", "....#####....", "....#####....", "...#######...", "...#######...", "..#########..",
+          ".###########.", ".###########."],
+    "K": ["......#......", ".....###.....", "......#......", "...#.###.#...", "..#########..", "..#########..",
+          "...#######...", "....#####....", "....#####....", "....#####....", "...#######...", "..#########..",
+          ".###########.", ".###########."],
+}
+SPRITES = {k: np.array([[c == "#" for c in (row or "." * 13)] for row in rows], bool) for k, rows in _SPRITES.items()}
+PIECE_RGB = {True: ((246, 240, 224), (196, 184, 162), (20, 18, 22)),     # white: body, shade, outline
+             False: ((50, 46, 56), (92, 88, 100), (226, 218, 198))}      # black
+LIGHT_SQ, DARK_SQ = (255, 204, 153), (153, 102, 51)       # exact palette colours: no dither
+MARK_RGB = {"last": (236, 214, 90), "selected": (120, 196, 110), "check": (230, 70, 60)}
+ARROW_RGB = {1: (40, 180, 90), 2: (60, 130, 220), 3: (160, 160, 160)}
+COLOURS = {None: TEXT, "yellow": YELLOW, "green": GREEN, "red": RED, "blue": BLUE, "cyan": CYAN,
+           "magenta": MAGENTA, "white": WHITE}
+
+
+def _piece_mask(piece: str, square: int) -> np.ndarray:
+    """A piece's sprite fitted to a square (nearest neighbour), centred, sitting near its foot."""
+    sprite = SPRITES[piece.upper()]
+    h, w = sprite.shape
+    k = min(1.0, (square - 3) / h)
+    if k < 1:
+        rows = (np.arange(int(h * k)) / k).astype(int)
+        cols = (np.arange(int(w * k)) / k).astype(int)
+        sprite = sprite[rows][:, cols]
+    out = np.zeros((square, square), bool)
+    h, w = sprite.shape
+    y, x = max(0, square - h - 2), (square - w) // 2
+    out[y:y + h, x:x + w] = sprite[:square - y, :square - x]
+    return out
+
+
+def pixels(fr, g: Game):
+    """The game on the unipixel grid: a wooden board with pixel-art pieces, the panel beside it.
+    The board's place is left on the frame (fr.board), so the arcade can map clicks onto it."""
+    pos, _, last = shown(g)
+    board, *_ = parse(pos)
+    marks = board_marks(g, pos, last)
+    flipped = get(g.ui, "flipped")
+    m = max(3, fr.rows // 40)
+    square = max(8, min((fr.rows - 2 * m) // 8, int(fr.cols * 0.56) // 8))
+    side = 8 * square
+    x0, y0 = m + 1, (fr.rows - side) // 2
+    fr.board = (x0, y0, square, flipped)
+    fr.rect(x0 - 3, y0 - 3, x0 + side + 3, y0 + side + 3, (78, 52, 34))       # the board's frame
+    fr.frame(x0 - 3, y0 - 3, x0 + side + 3, y0 + side + 3, (40, 26, 18))
+    cursor = marks.get("cursor")
+    whites, blacks = fr.layer(), fr.layer()
+
+    def place(sq):
+        rank, f = sq // 8, sq % 8
+        col, row = (7 - f, rank) if flipped else (f, 7 - rank)
+        return x0 + col * square, y0 + row * square
+
+    for sq in range(64):
+        rank, f = sq // 8, sq % 8
+        x, y = place(sq)
+        light = (rank + f) % 2 == 1
+        base = LIGHT_SQ if light else DARK_SQ
+        fr.rect(x, y, x + square, y + square, base)
+        mark = marks.get(sq)
+        if mark in MARK_RGB:
+            fr.rect(x, y, x + square, y + square, MARK_RGB[mark], 0.6)
+        ink = (102, 51, 0) if light else LIGHT_SQ
+        col, row = (x - x0) // square, (y - y0) // square
+        if col == 0:
+            fr.text(x + 1, y + 1, str(rank + 1), ink)
+        if row == 7:
+            fr.text(x + square - 4, y + square - 6, "ABCDEFGH"[f], ink)
+        piece = board[sq]
+        if piece != ".":
+            white = piece.isupper()
+            body, shade, _ = PIECE_RGB[white]
+            mask = _piece_mask(piece, square)
+            layer = whites if white else blacks
+            layer.mask(x, y, mask, body)
+            right = mask.copy()
+            right[:, : square // 2 + 1] = False
+            layer.mask(x, y, right, shade)
+        if mark == "target":
+            fr.disc(x + square / 2, y + square / 2, square * 0.14, (60, 96, 60))
+        elif mark == "capture":
+            ys, xs = np.mgrid[0:square, 0:square] + 0.5
+            d = np.hypot(xs - square / 2, ys - square / 2)
+            fr.mask(x, y, (d <= square * 0.48) & (d >= square * 0.38), (60, 96, 60))
+    fr.stamp(whites, PIECE_RGB[True][2])
+    fr.stamp(blacks, PIECE_RGB[False][2])
+    if cursor is not None and cursor != NONE:
+        x, y = place(cursor)
+        fr.frame(x, y, x + square, y + square, BLUE, 2)
+    for frm, to, n in sorted(marks.get("hints", []), key=lambda h: -h[2]):   # recommended moves
+        (ax, ay), (bx, by) = place(frm), place(to)
+        ax, ay, bx, by = ax + square / 2, ay + square / 2, bx + square / 2, by + square / 2
+        length = max(1e-6, math.hypot(bx - ax, by - ay))
+        dx, dy = (bx - ax) / length, (by - ay) / length
+        tip = (bx - dx * square * 0.18, by - dy * square * 0.18)
+        head = square * 0.36
+        base = (tip[0] - dx * head, tip[1] - dy * head)
+        fr.line(ax, ay, base[0], base[1], ARROW_RGB[n], max(2, square / 7), 0.8)
+        fr.poly([tip, (base[0] - dy * head * 0.6, base[1] + dx * head * 0.6),
+                 (base[0] + dy * head * 0.6, base[1] - dx * head * 0.6)], ARROW_RGB[n], 0.8)
+        fr.disc(ax, ay, square * 0.2, ARROW_RGB[n])
+        fr.text(ax - 1, ay - 2, str(n), WHITE)
+
+    x = x0 + side + m + 3
+    width = fr.cols - x - 2
+    for row, text, colour, _ in panel_rows(g):
+        if row == 0:
+            fr.text(x, 3, "UNIT CHESS", YELLOW, shadow=SHADOW)
+            continue
+        y = 6 + row * 7
+        if y + 5 <= fr.rows:
+            fr.lines(x, y, [(text, COLOURS.get(colour, TEXT))], width)
+    box = dialog(g)
+    if box:
+        _, title, items, colour, _ = box
+        fr.dialog(0, fr.cols, fr.rows // 6, title.replace("   ", " ").replace("U N I T C H E S S", "UNIT CHESS"),
+                  [" ".join(item.split()) for item in items], COLOURS.get(colour, YELLOW))
 
 # ---------------------------------------------------------------------------
 

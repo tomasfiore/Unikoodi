@@ -36,6 +36,7 @@ from unitgame import (
     save_records,
     unit_lines,
 )
+from unitpixel import BLUE, CYAN, DIM_TEXT, GREEN, MAGENTA, RED, SHADOW, TEXT, YELLOW
 
 from unikoodi import Unit
 
@@ -321,6 +322,113 @@ def draw(scr, game: tuple):
         scr.dialog(8, text, [f"{left} : {right}    {best}", "", "space play again", "Q     menu"],
                    "green" if players != 1 or left > right else "red")
 
+
+
+# ---------------------------------------------------------------------------
+# The unipixel screen: the same match drawn straight onto the grid in full colour
+# ---------------------------------------------------------------------------
+
+PADDLE_RGB = {"left": (64, 210, 236), "right": (222, 100, 236)}
+
+
+def pixels(fr, game: tuple):
+    """The match on the unipixel grid: a court lit from above, glowing paddles and ball, the
+    score large on the court behind them; the panel beside it."""
+    s, records = game
+    x0, y0, side = fr.square()
+    u = side / SIDE
+    pen = fr.plane(x0, y0, u, clip=(x0, y0, x0 + side, y0 + side))
+    pen.gradient(0, 0, SIDE, SIDE, (22, 40, 74), (10, 18, 40))
+    pen.disc(SIDE / 2, SIDE / 2, 11, (40, 70, 120), 0.25)           # light on the middle of the court
+    left, right = get(s, "left_score"), get(s, "right_score")
+    size = max(2, int(side / 30))
+    for score, cx, rgb in ((left, x0 + side / 4, PADDLE_RGB["left"]), (right, x0 + 3 * side / 4, PADDLE_RGB["right"])):
+        fr.text(cx - fr.text_width(str(score), size) / 2, y0 + side * 0.12, str(score), rgb, size, a=0.22)
+    for y in range(0, SIDE, 2):                                      # the net
+        pen.rect(SIDE / 2 - 0.08, y + 0.2, SIDE / 2 + 0.08, y + 1.0, (150, 170, 220), 0.7)
+    pen.rect(0, 0, SIDE, 0.12, (150, 170, 220), 0.6)                 # the side lines
+    pen.rect(0, SIDE - 0.12, SIDE, SIDE, (150, 170, 220), 0.6)
+
+    wait = get(s, "wait")
+    if not wait:
+        pen.disc(get(s, "trail2_x") + 0.5, get(s, "trail2_y") + 0.5, 0.25, (255, 120, 60), 0.35)
+        pen.disc(get(s, "trail_x") + 0.5, get(s, "trail_y") + 0.5, 0.35, (255, 200, 80), 0.55)
+    layer = fr.layer()
+    sprite = pen.on(layer)
+    for name, x in (("left", LEFT_X), ("right", RIGHT_X)):
+        top, rgb = get(s, name), PADDLE_RGB[name]
+        pen.rect(x - 0.3, top - 0.3, x + 1.3, top + PADDLE + 0.3, rgb, 0.18)     # its glow
+        sprite.rect(x + 0.2, top + 0.2, x + 0.8, top + PADDLE - 0.2, rgb)
+        sprite.disc(x + 0.5, top + 0.25, 0.3, rgb)
+        sprite.disc(x + 0.5, top + PADDLE - 0.25, 0.3, rgb)
+        sprite.rect(x + 0.3, top + 0.3, x + 0.45, top + PADDLE - 0.3, tuple(min(255, c + 90) for c in rgb))
+    bx, by = get(s, "ball_x") + 0.5, get(s, "ball_y") + 0.5
+    if wait // 4 % 2 == 0:                                           # the ball blinks before a serve
+        pen.disc(bx, by, 1.0, (255, 230, 120), 0.22)
+        sprite.disc(bx, by, 0.45, (255, 220, 70))
+        sprite.disc(bx - 0.13, by - 0.13, 0.15, (255, 250, 210))
+    fr.stamp(layer)
+
+    flash = get(s, "flash")
+    border = BLUE
+    if flash and flash // 4 % 2 == 0:                                # the scorer's colour flashes
+        border = MAGENTA if get(s, "right_scored") else CYAN
+    fr.frame(x0 - 1, y0 - 1, x0 + side + 1, y0 + side + 1, border)
+    _panel(fr, x0 + side + max(4, x0 + 2), s, records)
+    _dialogs(fr, x0, x0 + side, y0 + side // 4, s, records)
+
+
+def _panel(fr, x, s, records):
+    width = fr.cols - x - 2
+    screen, players, d = get(s, "screen"), get(s, "players"), get(s, "difficulty")
+    left, right = get(s, "left_score"), get(s, "right_score")
+    fr.text(x, 3, "UNIT RALLY", YELLOW, shadow=SHADOW)
+    size = 3 if fr.text_width("0:0", 3) <= width else 2
+    fr.text(x, 13, str(left), CYAN, size, shadow=SHADOW)
+    fr.text(x + fr.text_width("0:", size), 13, str(right), MAGENTA, size, shadow=SHADOW)
+    fr.text(x + fr.text_width("0", size), 13, ":", TEXT, size)
+    names = {0: ("COMPUTER", "COMPUTER"), 1: ("YOU", "COMPUTER"), 2: ("W/S", "UP/DOWN")}[players]
+    y = 14 + 5 * size + 5
+    rally = get(s, "rally")
+    items = [(f"{names[0]} VS {names[1]}", TEXT), (f"FIRST TO {WIN}", DIM_TEXT), None,
+             (f"RALLY {rally}  BEST {get(s, 'best')}", TEXT), (f"EVER {RECORDS.get(records, 'rally_best')}", GREEN)]
+    y = fr.lines(x, y, items, width)
+    fr.text(x, y, "COMPUTER", DIM_TEXT)
+    for k in range(5):
+        fr.disc(x + 36 + k * 6, y + 2, 2, YELLOW if k < d else (60, 60, 70))
+    speed = min(MAX_SPEED, BASE_SPEED + SPEED_UP * rally)
+    share = (speed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED)
+    fr.text(x, y + 8, "SPEED", DIM_TEXT)
+    fr.rect(x + 24, y + 9, x + width, y + 12, (40, 46, 64))
+    fr.rect(x + 24, y + 9, x + 24 + max(2, (width - 24) * share), y + 12, RED if share > 0.7 else YELLOW)
+    y += 18
+    flash = get(s, "flash")
+    if flash and flash // 5 % 2 == 0 and screen == PLAYING:
+        fr.text(x, y, "< POINT" if not get(s, "right_scored") else "POINT >", GREEN, shadow=SHADOW)
+    y = fr.lines(x, y + 10, [("P PAUSE", BLUE), ("U UNITS", BLUE), ("Q MENU", BLUE)], width)
+    if get(s, "show"):
+        lines = ["field Unit · depth 10 · 3125²"] + unit_lines(s, STATE.size, f"state Unit · {STATE.size} cells")
+        fr.lines(x, y + 3, [(line, CYAN if i == 0 else TEXT) for i, line in enumerate(lines)], width)
+
+
+def _dialogs(fr, x0, x1, y, s, records):
+    screen, players, d = get(s, "screen"), get(s, "players"), get(s, "difficulty")
+    left, right = get(s, "left_score"), get(s, "right_score")
+    if screen == TITLE:
+        wins, beaten = RECORDS.get(records, "rally_wins"), RECORDS.get(records, "rally_beaten")
+        record = f"WINS {wins} · BEATEN {beaten} OF 5" if wins else "COMPUTER NOT BEATEN YET"
+        fr.dialog(x0, x1, y, "UNIT RALLY", ["1  ONE PLAYER (OR SPACE)", "2  TWO PLAYERS", "",
+                                            f"< >  COMPUTER {d} OF 5", "Q  QUIT", "", record])
+    elif screen == PAUSED:
+        fr.dialog(x0, x1, y, "PAUSED", ["P  CONTINUE", "Q  MENU"])
+    elif screen == OVER:
+        if players == 1:
+            text = "YOU WIN!" if left > right else "COMPUTER WINS"
+        else:
+            text = "LEFT WINS" if left > right else "RIGHT WINS"
+        best = f"BEST RALLY {get(s, 'best')}" + ("  NEW RECORD!" if get(s, "new_best") else "")
+        fr.dialog(x0, x1, y, text, [f"{left} : {right}", best, "", "SPACE  PLAY AGAIN", "Q  MENU"],
+                  GREEN if players != 1 or left > right else RED)
 
 # ---------------------------------------------------------------------------
 

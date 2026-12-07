@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 from functools import cache, lru_cache
+from itertools import chain
 from pathlib import Path
 
 from .cells import Colour
@@ -73,24 +74,32 @@ def _palette_colour(v: int, mode: str) -> Colour:
 
 
 @cache
-def pixel_order(side: int) -> list:
-    """(row, column) of each character of a picture Unit, in text order.
+def pixel_grid(side: int):
+    """(rows, columns) of every cell of a picture Unit, in cell order, as numpy arrays.
 
-    Character i has path digits d0 d1 ... d(2m-1); the even digits spell its row and the
-    odd digits its column in base 5.
+    Cell i has path digits d0 d1 ... d(2m-1); the even digits spell its row and the odd
+    digits its column in base 5.
     """
+    import numpy as np
     if side not in SIDES:
         raise ValueError(f"side must be one of {SIDES}")
     m = SIDES.index(side) + 1
-    out = []
-    for i in range(side * side):
-        path = Unit.path_at(i, 2 * m)
-        y = x = 0
-        for k in range(m):
-            y = y * BRANCH + path[2 * k]
-            x = x * BRANCH + path[2 * k + 1]
-        out.append((y, x))
-    return out
+    i = np.arange(side * side, dtype=np.int64)
+    y = np.zeros_like(i)
+    x = np.zeros_like(i)
+    for level in range(m):                       # digit pairs (y_k, x_k), outermost first
+        pair = (i // BRANCH ** (2 * (m - 1 - level))) % (BRANCH * BRANCH)
+        y = y * BRANCH + pair // BRANCH
+        x = x * BRANCH + pair % BRANCH
+    y.flags.writeable = x.flags.writeable = False
+    return y, x
+
+
+@cache
+def pixel_order(side: int) -> list:
+    """(row, column) of each cell of a picture Unit, in cell order (see pixel_grid)."""
+    y, x = pixel_grid(side)
+    return list(zip(y.tolist(), x.tolist()))
 
 
 def _open(source):
@@ -137,40 +146,51 @@ def image_to_colours(source, side: int = 125, mode: str = "rgb64", background=(0
     img = _fit(_open(source), side, tuple(background))
     if dither is None:
         dither = side >= 125
+    import numpy as np
     if mode == "rgb64":
-        values = img.quantize(palette=_palette64(),
-                              dither=Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE)
-        px = values.load()
-        value = lambda y, x: px[x, y]  # noqa: E731
+        values = np.asarray(img.quantize(palette=_palette64(),
+                                         dither=Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE))
     else:
-        px = img.load()
-        value = lambda y, x: _quantise(px[x, y], mode)  # noqa: E731
-    palette = {}
-    out = []
-    for y, x in pixel_order(side):
-        v = value(y, x)
-        c = palette.get(v)
-        if c is None:
-            c = palette[v] = _palette_colour(v, mode)
-        out.append(c)
-    return out
+        values = _quantise_array(np.asarray(img, dtype=np.int64), mode)
+    ys, xs = pixel_grid(side)
+    order = values[ys, xs].tolist()
+    palette = {v: _palette_colour(v, mode) for v in set(order)}
+    return [palette[v] for v in order]
+
+
+def _quantise_array(rgb, mode: str):
+    """_quantise for a whole picture (H x W x 3 ints) at once."""
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    if mode == "rgb64":
+        q = lambda c: (c * 3 + 127) // 255  # noqa: E731
+        return (q(r) << 4) | (q(g) << 2) | q(b)
+    if mode == "rgb4096":
+        q = lambda c: (c * 15 + 127) // 255  # noqa: E731
+        return (q(r) << 8) | (q(g) << 4) | q(b)
+    return (r * 299 + g * 587 + b * 114 + 500) // 1000
 
 
 def colours_to_image(cells, background=(0, 0, 0)):
     """Redraw a picture Unit's cells. Missing pixels (empty or past the end) take `background`."""
+    import numpy as np
     from PIL import Image
     cells = list(cells)
     depth = Unit.depth_for(len(cells))
     side = BRANCH ** ((depth + 1) // 2)
-    img = Image.new("RGB", (side, side), tuple(background))
-    px = img.load()
-    for (y, x), c in zip(pixel_order(side), cells):
-        if c is None:
-            continue
-        if not isinstance(c, Colour):
-            raise ValueError(f"a picture cell must be a Colour, not {c!r}")
-        px[x, y] = c[:3]
-    return img
+    back = Colour(*tuple(background)[:3])
+    kinds = set(map(type, cells))
+    if not kinds <= {Colour, type(None)}:
+        bad = next(c for c in cells if c is not None and not isinstance(c, Colour))
+        raise ValueError(f"a picture cell must be a Colour, not {bad!r}")
+    if type(None) in kinds:
+        cells = [back if c is None else c for c in cells]
+    out = np.empty((side, side, 3), np.uint8)
+    out[:] = back[:3]
+    ys, xs = pixel_grid(side)
+    if cells:                                    # Colour cells are 4-tuples: stream their channels
+        rgba = np.fromiter(chain.from_iterable(cells), np.uint8, count=4 * len(cells)).reshape(-1, 4)
+        out[ys[:len(cells)], xs[:len(cells)]] = rgba[:, :3]
+    return Image.fromarray(out)
 
 
 def from_image(source, side: int = 125, mode: str = "rgb64", background=(0, 0, 0),

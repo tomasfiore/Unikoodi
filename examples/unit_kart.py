@@ -7,8 +7,9 @@
     python examples/unit_kart.py --demo       # a computer race printed as ASCII frames
 
 Six drivers, three laps, three circuits (a meadow ring, desert dunes, a frozen line). Arrows or
-WASD drive; Space hops, and held through a turn it drifts: hold the drift and sparks turn blue,
-then orange, and letting go fires a mini-turbo. E, X or Ctrl uses an item: a Turbo, an Orb that
+WASD drive; Space hops, and held while you steer it drifts (hop and steer in either order): hold
+the drift and sparks turn blue, then orange, and letting go fires a mini-turbo. At speed the grip
+turns wide and a drift turns tight, so each circuit's hairpins are taken fastest drifting. E, X or Ctrl uses an item: a Turbo, an Orb that
 runs along the track to the kart ahead, or a Slick dropped behind you. V changes the view (behind
 the kart, from the driver's seat, from high behind), T switches the screen, P pauses, U shows the
 Units, Esc goes back.
@@ -57,9 +58,20 @@ import time
 
 import numpy as np
 from unitgame import RECORDS, WEB, Layout, font_file, load_records, save_records
+from unitpixel import (
+    COLOURS,
+    FONT,
+    OPACITIES,
+    PALETTE,
+    RGB_LUT,
+    SCREEN,
+    UNIPALETTE,
+    codes_unit,
+    quantise,
+    unit_codes,
+)
 
 from unikoodi import Unit
-from unikoodi.cells import Colour
 
 FPS = 30
 DT = 1 / FPS
@@ -75,51 +87,6 @@ GRAVITY = 22.0                     # m/s², arcade gravity
 FAR = 320.0                        # metres: the haze is complete here
 SCENERY_FAR = 190.0                # trees, rocks and signs are drawn this far (already half in haze)
 CLASSES = {"easy": 19.0, "normal": 23.0, "fast": 27.0}   # top speeds on the road, m/s
-
-# ---------------------------------------------------------------------------
-# Palettes: 240 colours (a 6-level cube and 24 greys), and for unipixels each of them at 8 opacities
-# ---------------------------------------------------------------------------
-
-LEVEL = 51
-OPACITIES = 8
-GREYS = 24
-_cube = [(r * LEVEL, g * LEVEL, b * LEVEL) for r in range(6) for g in range(6) for b in range(6)]
-_cube += [(v, v, v) for v in (8 + 10 * k for k in range(GREYS))]    # and a grey ramp, as xterm has
-COLOURS = len(_cube)               # 240
-PALETTE = Unit.from_values([Colour(*rgb) for rgb in _cube])
-UNIPALETTE = Unit.from_values([Colour(*rgb, round(255 * (k + 1) / OPACITIES))
-                               for rgb in _cube for k in range(OPACITIES)])
-RGB_LUT = np.array(_cube, np.uint8)
-UNI_LUT = np.array([(*rgb, round(255 * (k + 1) / OPACITIES)) for rgb in _cube for k in range(OPACITIES)],
-                   np.uint8)
-BAYER = (np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) + 0.5) / 16 - 0.5
-CODE_BASE = 0x4E00                 # palette codes become characters from here (a text Unit)
-
-
-def quantise(rgb: np.ndarray, dither: bool = True) -> np.ndarray:
-    """Float RGB (h, w, 3), 0-255 -> palette codes: the colour cube (0-215) or, for colours with
-    little colour in them, the grey ramp (216-239); ordered-dithered if asked, so gradients keep."""
-    h, w, _ = rgb.shape
-    d = np.tile(BAYER, (h // 4 + 1, w // 4 + 1))[:h, :w] if dither else np.zeros((h, w))
-    q = np.clip(np.rint(rgb / LEVEL + d[..., None] * 0.9), 0, 5).astype(np.int32)
-    cube = q[..., 0] * 36 + q[..., 1] * 6 + q[..., 2]
-    grey = rgb.mean(-1)
-    g = np.clip(np.rint((grey - 8) / 10 + d * 0.9), 0, GREYS - 1).astype(np.int32)
-    greyish = (rgb.max(-1) - rgb.min(-1)) < 22
-    return np.where(greyish, 216 + g, cube)
-
-
-def codes_unit(codes: np.ndarray) -> Unit:
-    """Palette codes as a text Unit, one character per cell (row-major). numpy's own UCS-4 strings
-    make the characters (a browser's Python may have no utf-32 codec)."""
-    flat = (codes.astype(np.uint32).ravel() + CODE_BASE).astype("<u4")
-    return Unit.from_chars(str(flat.view(f"<U{flat.size}")[0]))
-
-
-def unit_codes(unit: Unit) -> np.ndarray:
-    text = unit.text
-    return np.frombuffer(np.array(text, dtype=f"<U{len(text)}").tobytes(), "<u4").astype(np.int32) - CODE_BASE
-
 
 # ---------------------------------------------------------------------------
 # Surfaces, themes and circuits
@@ -147,18 +114,23 @@ THEMES = {
 }
 
 # Circuits: control points (metres, inside the 625 m map), then features at fractions of a lap.
+# Each has two hairpins, a finger of road into the infield and back (about 16 m round its tip):
+# too tight for the grip at full speed, so they are where a drift pays.
 TRACKS = [
     dict(name="Meadow Ring", theme="meadow", seed=11,
-         points=[(110, 150), (300, 95), (470, 115), (545, 245), (495, 350), (395, 360), (340, 455),
-                 (420, 535), (295, 560), (165, 520), (95, 405), (150, 300), (85, 225)],
+         points=[(110, 150), (300, 95), (368, 103), (354, 222), (388, 226), (402, 107), (470, 115), (545, 245),
+                 (495, 350), (395, 360), (340, 455), (420, 535), (295, 560), (246, 545), (273, 459),
+                 (240, 449), (214, 535), (165, 520), (95, 405), (150, 300), (85, 225)],
          boosts=[0.30, 0.74], ramps=[0.53], ice=[], boxes=[0.10, 0.44, 0.83]),
     dict(name="Dune Run", theme="dunes", seed=23,
-         points=[(95, 95), (265, 80), (300, 195), (395, 135), (540, 170), (560, 320), (455, 335),
-                 (525, 455), (445, 560), (305, 505), (200, 560), (80, 470), (155, 330), (70, 235)],
+         points=[(95, 95), (163, 89), (173, 199), (207, 196), (197, 86), (265, 80), (300, 195), (395, 135),
+                 (540, 170), (560, 320), (455, 335), (525, 455), (445, 560), (391, 539), (427, 446),
+                 (396, 433), (359, 526), (305, 505), (200, 560), (80, 470), (155, 330), (70, 235)],
          boosts=[0.22, 0.62, 0.9], ramps=[0.40], ice=[], boxes=[0.08, 0.35, 0.70]),
     dict(name="Frost Line", theme="frost", seed=37,
-         points=[(90, 300), (150, 120), (320, 70), (380, 200), (520, 90), (572, 262), (470, 380),
-                 (560, 520), (380, 572), (300, 430), (200, 545), (80, 480)],
+         points=[(90, 300), (118, 217), (222, 252), (233, 220), (128, 185), (150, 120), (320, 70), (380, 200),
+                 (520, 90), (572, 262), (470, 380), (560, 520), (380, 572), (348, 516), (444, 462), (427, 432),
+                 (332, 486), (300, 430), (200, 545), (80, 480)],
          boosts=[0.47], ramps=[0.80], ice=[(0.15, 0.24), (0.58, 0.66)], boxes=[0.12, 0.52, 0.72]),
 ]
 
@@ -308,6 +280,9 @@ class Model:
         self.radius = radius if radius is not None else float(np.max(np.abs(corners[:, :2])))
         lo, hi = self.lo.min(0), self.hi.max(0)
         self.box_lo, self.box_hi = lo.astype(np.float32), hi.astype(np.float32)
+        pick = np.array([[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)])      # 8 corners
+        both = np.stack([self.lo, self.hi], axis=1)                                     # (boxes, 2, 3)
+        self.box_corners = both[:, pick, [0, 1, 2]]                                     # (boxes, 8, 3)
         self.lo_t, self.hi_t = self.lo.T.astype(np.float32), self.hi.T.astype(np.float32)
         self.corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
         self.top = float(self.hi[:, 2].max())
@@ -509,6 +484,7 @@ KART = Layout(
     station=("count", 5), run=("count", 7), item="int", roulette=("count", 2), finish=("count", 7),
     hop_held="bool", item_held="bool", power="unorm", lane=("signed", 1.0), bump=("count", 2),
     wrong=("count", 2), landed=("count", 2),
+    steer=("signed", 1.0),                       # the wheel: eases towards the keys, left positive
 )
 CONTROLS = Layout(accel="bool", brake="bool", left="bool", right="bool", drift="bool", item="bool")
 ITEM_SLOTS = 8
@@ -529,11 +505,13 @@ COUNTDOWN, RACING, FINISHED, RESULTS = range(4)
 FINAL_LAP, FINISH_BANNER = 1, 2
 VIEWS = ("chase", "cockpit", "high")
 
-TURN = 2.2                     # rad/s at full lock
+TURN = 2.2                     # rad/s at full lock, at low speed
+GRIP_FADE = 0.52               # how much of that the grip loses at top speed (a drift loses none)
+STEER_IN, STEER_OUT = 0.2, 0.34  # how far the wheel turns towards the keys, and back, a frame
 ACCEL, BRAKE, REVERSE = 9.0, 18.0, 6.0
 HOP, RAMP_JUMP = 3.4, 7.5
 BOOST_FACTOR = 1.32
-CHARGE_BLUE, CHARGE_ORANGE = 24, 52    # drift charge (about frames) for a short and a long mini-turbo
+CHARGE_BLUE, CHARGE_ORANGE = 20, 44    # drift charge (about frames) for a short and a long mini-turbo
 SPIN_FRAMES, FALL_FRAMES = 30, 40
 ORB_SPEED = 42.0
 
@@ -588,10 +566,18 @@ def driver_process(kart: Unit, w: World, karts: list, race: Unit, index: int) ->
     err = wrap(math.atan2(ty - k["y"], tx - k["x"]) - (k["heading"] + k["slide"] * 0.5))
     t0 = w.tangent[k["station"] % w.n]
     t1 = w.tangent[(k["station"] + int(look * 1.8)) % w.n]
-    bend = abs(wrap(math.atan2(t1[1], t1[0]) - math.atan2(t0[1], t0[0])))
+    turn = wrap(math.atan2(t1[1], t1[0]) - math.atan2(t0[1], t0[0]))     # the bend ahead, left positive
+    bend = abs(turn)
     vmax = CLASSES[KLASS_OF[r["klass"]]]
-    c = dict(accel=True, brake=bend > 1.4 and k["speed"] > 0.75 * vmax, left=err > 0.05, right=err < -0.05)
-    c["drift"] = k["drift"] != 0 and abs(err) > 0.06 or (bend > 0.5 and abs(err) > 0.22 and k["speed"] > 14)
+    c = dict(accel=True, brake=bend > 2.2 and k["speed"] > 0.8 * vmax, left=err > 0.05, right=err < -0.05)
+    # Drift into a corner tighter than the grip takes at speed, steering into it; hold the drift
+    # until the bend unwinds (or the kart points the wrong way out of it).
+    way = 1 if turn > 0 else -1
+    if k["drift"]:
+        d = 1 if k["drift"] == 1 else -1
+        c["drift"] = (bend > 0.3 and way == d) or err * d > 0.12
+    else:
+        c["drift"] = bend > 1.1 and k["speed"] > 13 and err * way > 0.02
     if k["item"] and not k["roulette"]:
         me = k["run"]
         others = [KART.get(o, "run") for j, o in enumerate(karts) if j != index]
@@ -649,14 +635,23 @@ def kart_process(kart: Unit, controls: Unit, w: World, race: Unit, catch_up: flo
         v = v - BRAKE * DT if v > 0.5 else max(-REVERSE, v - 5 * DT)
     if not c["accel"] and not c["brake"]:
         v -= math.copysign(min(abs(v), 3.0 * DT), v)
-    steer = (1 if c["left"] else 0) - (1 if c["right"] else 0)       # +1 turns left
+    want = (1 if c["left"] else 0) - (1 if c["right"] else 0)        # +1 turns left
+    # The wheel turns to full lock in about a sixth of a second and back faster, so a tap is a
+    # small correction and a hold a full turn.
+    rate = STEER_IN if want and want * k["steer"] >= 0 else STEER_OUT
+    steer = k["steer"] + max(-rate, min(rate, want - k["steer"]))
+    out["steer"] = steer
     sp = abs(v)
-    authority = min(1.0, sp / 6.0) * (1.12 - 0.22 * min(1.0, sp / vclass))
+    # Gripping, the kart turns less the faster it goes: at top speed about a 17 m circle. Drifting,
+    # it keeps its full turn: into the drift about an 11 m circle, so tight corners want a drift.
+    low = min(1.0, sp / 6.0)
+    authority = low * (1.12 - GRIP_FADE * min(1.0, sp / vclass))
     hop = c["drift"] and not k["hop_held"]
     if hop and grounded and sp > 4:
         vz, z, grounded = HOP, 0.002, False
-    if not drift and c["drift"] and steer and sp > 9 and (hop or not grounded):
-        drift, charge = (1 if steer > 0 else 2), 0
+    # Hold the hop key and steer, in either order: the drift starts as soon as both are held.
+    if not drift and c["drift"] and want and sp > 9:
+        drift, charge = (1 if want > 0 else 2), 0
     if drift and (not c["drift"] or sp < 6):           # let go: a mini-turbo if charged
         if charge >= CHARGE_ORANGE:
             boost, v = max(boost, 32), v + 3.0
@@ -666,7 +661,7 @@ def kart_process(kart: Unit, controls: Unit, w: World, race: Unit, catch_up: flo
     if drift:
         d = 1 if drift == 1 else -1
         into = steer * d
-        yaw = d * TURN * (0.62 + 0.4 * into) * authority
+        yaw = d * TURN * (0.55 + 0.4 * into) * low
         target = -d * 0.32
         if grounded:
             charge = min(124, charge + (2 if into > 0 else 1))
@@ -984,20 +979,10 @@ def _sun(theme) -> np.ndarray:
     return np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])
 
 
-def draw_sky(fr: Frame, view: View, w: World, clock: int):
-    """The sky, the sun, clouds or stars and the mountains, in the rows that can show them: the
-    rows above the ground's far edge (the camera does not roll, so that is a row)."""
+def _shade_sky(D: np.ndarray, w: World):
+    """Background, foreground and character of the sky in directions D (unit vectors): the
+    gradient, the sun, stars or clouds, and the mountains along the horizon."""
     th = w.theme
-    edge = view.D[:, 0, 2]
-    reach = edge > -view.C[2] / (FAR * 1.25) - 0.01
-    sky_rows = int(np.nonzero(reach)[0].max()) + 1 if reach.any() else 0
-    if sky_rows == 0:
-        return
-    full = fr
-    fr = Frame.__new__(Frame)
-    fr.bg, fr.fg, fr.glyph, fr.alpha = (full.bg[:sky_rows], full.fg[:sky_rows], full.glyph[:sky_rows],
-                                        full.alpha[:sky_rows])
-    D = view.D[:sky_rows]
     e = np.arcsin(np.clip(D[..., 2], -1, 1))
     a = np.arctan2(D[..., 1], D[..., 0])
     top, low = np.array(th["sky"][0], np.float32), np.array(th["sky"][1], np.float32)
@@ -1018,7 +1003,7 @@ def draw_sky(fr: Frame, view: View, w: World, clock: int):
         glyph[star] = np.where(h[star] < 0.004, ord("*"), ord("."))
         fg[star] = (240, 240, 255)
     if th["clouds"]:
-        n = _noise(a * 5 + clock * 0.0015, e * 16, 7) * _noise(a * 11, e * 30, 9) ** 0.3
+        n = _noise(a * 5, e * 16, 7) * _noise(a * 11, e * 30, 9) ** 0.3
         band = np.clip(1 - np.abs(e - 0.17) / 0.14, 0, 1)
         cloud = n * band
         cmask = cloud > 0.42
@@ -1027,8 +1012,7 @@ def draw_sky(fr: Frame, view: View, w: World, clock: int):
         edge = cmask & (cloud < 0.5)
         glyph[edge & ~disc] = ord("~")
         fg[edge] = (255, 255, 255)
-    # Mountains, at the horizon
-    seed = w.design["seed"]
+    seed = w.design["seed"]                               # mountains, at the horizon
     prof = (0.05 + 0.028 * np.sin(3 * a + seed) + 0.017 * np.sin(7 * a + seed * 2)
             + 0.009 * np.sin(13 * a + seed * 3) + 0.004 * np.sin(29 * a))
     if w.design["theme"] == "dunes":
@@ -1046,37 +1030,54 @@ def draw_sky(fr: Frame, view: View, w: World, clock: int):
     glyph[mount] = 32
     glyph[ridge] = ord("^")
     fg = np.where(mount[..., None], mc * 1.25, fg)
-    fr.bg[:] = col
-    fr.fg[:] = np.clip(fg, 0, 255)
-    fr.glyph[:] = glyph
-    fr.alpha[:] = 0.9
+    return col, np.clip(fg, 0, 255), glyph
+
+
+SKY_AZ, SKY_EL, SKY_LOW, SKY_HIGH = 1024, 320, -0.12, 1.45     # the baked panorama: size and reach
+
+
+def sky_bake(w: World) -> tuple:
+    """The whole sky around the circuit, computed once: a panorama of azimuth x elevation."""
+    if getattr(w, "_sky", None) is None:
+        a = (np.arange(SKY_AZ) + 0.5) / SKY_AZ * TAU - math.pi
+        e = SKY_LOW + (np.arange(SKY_EL) + 0.5) / SKY_EL * (SKY_HIGH - SKY_LOW)
+        ee, aa = np.meshgrid(e, a, indexing="ij")
+        D = np.stack([np.cos(ee) * np.cos(aa), np.cos(ee) * np.sin(aa), np.sin(ee)], axis=-1).astype(np.float32)
+        col, fg, glyph = _shade_sky(D, w)
+        w._sky = (np.clip(col, 0, 255).astype(np.uint8), fg.astype(np.uint8), glyph)
+    return w._sky
+
+
+def draw_sky(fr: Frame, view: View, w: World, clock: int):
+    """The sky, looked up in the circuit's panorama, in the rows that can show it: the rows above
+    the ground's far edge (the camera does not roll, so that is a row)."""
+    edge = view.D[:, 0, 2]
+    reach = edge > -view.C[2] / (FAR * 1.25) - 0.01
+    sky_rows = int(np.nonzero(reach)[0].max()) + 1 if reach.any() else 0
+    if sky_rows == 0:
+        return
+    D = view.D[:sky_rows]
+    col, fg, glyph = sky_bake(w)
+    ai = ((np.arctan2(D[..., 1], D[..., 0]) + math.pi) / TAU * SKY_AZ).astype(np.int32) % SKY_AZ
+    ei = np.clip(((np.arcsin(np.clip(D[..., 2], -1, 1)) - SKY_LOW) / (SKY_HIGH - SKY_LOW) * SKY_EL).astype(np.int32),
+                 0, SKY_EL - 1)
+    fr.bg[:sky_rows] = col[ei, ai]
+    fr.fg[:sky_rows] = fg[ei, ai]
+    fr.glyph[:sky_rows] = glyph[ei, ai]
+    fr.alpha[:sky_rows] = 0.9
 
 
 GROUND_FLAT = {"d": ((122, 92, 62), (150, 116, 82))}
 
 
-def draw_ground(fr: Frame, view: View, w: World, clock: int, karts: list, items: dict):
-    D, C = view.D, view.C
-    rows, cols = np.nonzero(D[..., 2] < -1e-4)
-    d = D[rows, cols]
-    t = -C[2] / d[:, 2]
-    keep = t < FAR * 1.25
-    rows, cols, d, t = rows[keep], cols[keep], d[keep], t[keep]
-    gx, gy = C[0] + t * d[:, 0], C[1] + t * d[:, 1]
-    th = w.theme
-    inside = (gx >= 0) & (gx < MAP) & (gy >= 0) & (gy < MAP)
-    tx = np.clip(gx.astype(np.int32), 0, MAP - 1)
-    ty = np.clip(gy.astype(np.int32), 0, MAP - 1)
-    code = np.where(inside, w.surface[ty, tx], ord(th["offroad"]))
-    st = np.where(inside, w.station[ty, tx], -1)
-    lat = np.where(inside, w.lateral[ty, tx], 99.0)
-    foot = t / view.fx                                      # metres one column covers there
-    h = _hash(np.floor(gx * 3), np.floor(gy * 3), 1)
-    n = len(t)
+def _shade_ground(code, st, lat, gx, gy, h, near, foot, theme, clock):
+    """Background, foreground and character of ground points: each surface's look, its stripes,
+    kerbs, chequers and dashes. `near` says where fine detail (specks of grass, sand, snow) is
+    worth drawing; `foot` is how many metres one column covers there (thin dashes widen)."""
+    n = len(code)
     bg = np.zeros((n, 3), np.float32)
     fg = np.zeros((n, 3), np.float32)
     glyph = np.full(n, 32, np.uint8)
-    near = foot < 0.45
 
     def paint(mask, b, f, g=None):
         bg[mask] = b if np.ndim(b) < 2 else b[mask]
@@ -1084,7 +1085,7 @@ def draw_ground(fr: Frame, view: View, w: World, clock: int, karts: list, items:
         if g is not None:
             glyph[mask] = g if np.ndim(g) == 0 else g[mask]
 
-    g0, g1 = (np.array(c, np.float32) for c in th["ground"])
+    g0, g1 = (np.array(c, np.float32) for c in theme["ground"])
     m = code == ord("g")
     if m.any():
         stripe = (np.floor((gx * 0.6 + gy * 0.8) / 6) % 2 == 0)[:, None]
@@ -1101,7 +1102,7 @@ def draw_ground(fr: Frame, view: View, w: World, clock: int, karts: list, items:
     if m.any():
         paint(m, np.array(GROUND_FLAT["d"][0], np.float32) * (0.92 + 0.16 * h[:, None]),
               GROUND_FLAT["d"][1], np.where(h < 0.2, ord("."), 32))
-    road = np.array(th["road"], np.float32)
+    road = np.array(theme["road"], np.float32)
     m = code == ord("r")
     if m.any():
         paint(m, road * (0.94 + 0.12 * h[:, None]), road * 1.5, np.where((h < 0.1) & near, ord("."), 32))
@@ -1133,7 +1134,72 @@ def draw_ground(fr: Frame, view: View, w: World, clock: int, karts: list, items:
     if m.any():
         wave = (h + 0.25 * np.sin(gx * 0.45 + gy * 0.2 + clock * 0.15)) % 1
         paint(m, (36, 96, 178), (140, 200, 248), np.where(wave < 0.3, ord("~"), 32))
-    # Shadows under karts and orbs, slicks on the ground
+    return bg, fg, glyph
+
+
+BAKE = 2                                   # baked ground texels per metre
+ANIMATED = np.array([ord("b"), ord("w")])  # surfaces shaded every frame (they move)
+DETAIL = np.array([ord(c) for c in "',~.=-"])   # specks drawn only near the camera
+
+
+def ground_bake(w: World) -> tuple:
+    """The ground's look, computed once per circuit at half a metre: background and foreground
+    colours, the character drawn near the camera and the one drawn farther away."""
+    if getattr(w, "_bake", None) is None:
+        size = MAP * BAKE
+        bg = np.empty((size, size, 3), np.uint8)
+        fg = np.empty((size, size, 3), np.uint8)
+        near_g = np.empty((size, size), np.uint8)
+        far_g = np.empty((size, size), np.uint8)
+        xs = (np.arange(size) + 0.5) / BAKE
+        for y0 in range(0, size, 125):
+            ys = (np.arange(y0, min(size, y0 + 125)) + 0.5) / BAKE
+            gx, gy = np.meshgrid(xs, ys)
+            gx, gy = gx.ravel(), gy.ravel()
+            tx, ty = gx.astype(np.int32), gy.astype(np.int32)
+            code, st, lat = w.surface[ty, tx], w.station[ty, tx], w.lateral[ty, tx]
+            h = _hash(np.floor(gx * 3), np.floor(gy * 3), 1)
+            b, f, g_near = _shade_ground(code, st, lat, gx, gy, h, True, 0.25, w.theme, 0)
+            g_far = np.where(np.isin(g_near, DETAIL) & (code != ord("d")), 32, g_near)   # no specks far off
+            rows = slice(y0, y0 + len(ys))
+            bg[rows] = np.clip(b, 0, 255).reshape(len(ys), size, 3)
+            fg[rows] = np.clip(f, 0, 255).reshape(len(ys), size, 3)
+            near_g[rows] = g_near.reshape(len(ys), size)
+            far_g[rows] = g_far.reshape(len(ys), size)
+        w._bake = (bg, fg, near_g, far_g)
+    return w._bake
+
+
+def draw_ground(fr: Frame, view: View, w: World, clock: int, karts: list, items: dict):
+    """Every ray that meets the ground plane: the baked look where it lands on the map; boost
+    pads, water and the land beyond the map shaded as it is now; shadows, slicks and haze."""
+    D, C = view.D, view.C
+    rows, cols = np.nonzero(D[..., 2] < -1e-4)
+    d = D[rows, cols]
+    t = -C[2] / d[:, 2]
+    keep = t < FAR * 1.25
+    rows, cols, d, t = rows[keep], cols[keep], d[keep], t[keep]
+    gx, gy = C[0] + t * d[:, 0], C[1] + t * d[:, 1]
+    th = w.theme
+    near = t / view.fx < 0.45                                # one column covers under 0.45 m
+    bake_bg, bake_fg, bake_near, bake_far = ground_bake(w)
+    bx = np.clip((gx * BAKE).astype(np.int32), 0, MAP * BAKE - 1)
+    by = np.clip((gy * BAKE).astype(np.int32), 0, MAP * BAKE - 1)
+    bg = bake_bg[by, bx].astype(np.float32)
+    fg = bake_fg[by, bx].astype(np.float32)
+    glyph = np.where(near, bake_near[by, bx], bake_far[by, bx])
+    inside = (gx >= 0) & (gx < MAP) & (gy >= 0) & (gy < MAP)
+    tx, ty = np.clip(gx.astype(np.int32), 0, MAP - 1), np.clip(gy.astype(np.int32), 0, MAP - 1)
+    code = np.where(inside, w.surface[ty, tx], ord(th["offroad"]))
+    live = ~inside | np.isin(code, ANIMATED)
+    if live.any():
+        i = np.nonzero(live)[0]
+        st = np.where(inside[i], w.station[ty[i], tx[i]], -1)
+        lat = np.where(inside[i], w.lateral[ty[i], tx[i]], 99.0)
+        h = _hash(np.floor(gx[i] * 3), np.floor(gy[i] * 3), 1)
+        bg[i], fg[i], glyph[i] = _shade_ground(code[i], st, lat, gx[i], gy[i], h, near[i], t[i] / view.fx,
+                                               th, clock)
+    # Shadows under karts, slicks on the ground
     for x, y, z, heading in karts:
         if (x - C[0]) ** 2 + (y - C[1]) ** 2 > 90 ** 2:
             continue
@@ -1149,7 +1215,7 @@ def draw_ground(fr: Frame, view: View, w: World, clock: int, karts: list, items:
     for (x, y) in items.get("slicks", ()):
         sl = (gx - x) ** 2 + (gy - y) ** 2 < 1.15 ** 2
         if sl.any():
-            paint(sl, (40, 30, 52), (150, 96, 190), ord("%"))
+            bg[sl], fg[sl], glyph[sl] = (40, 30, 52), (150, 96, 190), ord("%")
     haze = np.array(th["haze"], np.float32)
     fog = (np.clip((t - 30) / (FAR - 30), 0, 1) ** 1.25)[:, None]
     bg = _mix(bg, haze, fog)
@@ -1167,15 +1233,41 @@ def _rotz(a: float) -> np.ndarray:
     return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
 
 
+class Placed:
+    """A model put in the world: where, turned how far, how big; with what culling and the screen
+    box need, worked out once (the scenery never moves)."""
+
+    __slots__ = ("model", "pos", "yaw", "scale", "rot", "centre", "radius", "corners", "box_corners")
+
+    def __init__(self, model: Model, pos, yaw: float, scale: float):
+        self.model, self.pos, self.yaw, self.scale = model, np.asarray(pos, float), yaw, scale
+        self.rot = _rotz(yaw)
+        self.centre = self.pos + self.rot @ (model.centre * scale)
+        self.radius = model.extent * scale
+        self.corners = (model.corners * scale) @ self.rot.T + self.pos
+        self.box_corners = (model.box_corners * scale) @ self.rot.T + self.pos      # (boxes, 8, 3)
+
+
+def scenery(w: World) -> tuple:
+    """The circuit's scenery placed once: the Placed objects, their centres and radii as arrays
+    (for culling them all at once) and their colours."""
+    if getattr(w, "_placed", None) is None:
+        placed = [Placed(MODELS[kind], (x, y, 0.0), yaw, s) for kind, x, y, yaw, s in w.objects]
+        w._placed = (placed, np.array([p.centre for p in placed]), np.array([p.radius for p in placed]),
+                     [_static_colours(kind) for kind, *_ in w.objects])
+    return w._placed
+
+
 def draw_model(fr: Frame, view: View, model: Model, pos, yaw: float, scale: float, colours: np.ndarray,
-               w: World, clock: int, texture_colour=None):
+               w: World, clock: int, placed: Placed | None = None):
     """Ray-cast one model (its boxes) into the frame where it is nearer than what is there."""
-    pos = np.asarray(pos, float)
-    rot = _rotz(yaw)
-    centre = pos + rot @ (model.centre * scale)
+    if placed is None:
+        placed = Placed(model, pos, yaw, scale)
+    pos, rot = placed.pos, placed.rot
+    centre = placed.centre
     v = centre - view.C
     z = float(v @ view.f)
-    radius = model.extent * scale
+    radius = placed.radius
     if z < -radius or z > FAR + radius:
         return
     cols, rows = view.cols, view.rows
@@ -1183,7 +1275,7 @@ def draw_model(fr: Frame, view: View, model: Model, pos, yaw: float, scale: floa
         return                                            # wholly left or right of the view
     # The screen box: the model's eight outer corners, projected (the whole screen if one is
     # behind the camera).
-    corners = (model.corners * scale) @ rot.T + pos - view.C
+    corners = placed.corners - view.C
     cz = corners @ view.f
     if cz.min() > 0.3:
         cx = cols / 2 + view.fx * (corners @ view.r) / cz
@@ -1203,6 +1295,15 @@ def draw_model(fr: Frame, view: View, model: Model, pos, yaw: float, scale: floa
     d = np.where(np.abs(d) < 1e-9, np.float32(1e-9), d)
     inv = (1.0 / d).T                                      # (3, rays): axis first, which is fast
     depth = fr.depth[r0:r1, c0:c1].reshape(-1)
+    width = c1 - c0
+    if (r1 - r0) * width > 700 and len(model.lo) > 1:
+        hits = _cast_box_by_box(view, placed, o, inv, depth, r0, r1, c0, c1)
+        if hits is None:
+            return
+        idx, best, t, axis = hits
+        dl = d[idx]
+        _shade_hits(fr, view, model, w, colours, idx, best, t, axis, dl, o, r0, c0, width, rot)
+        return
     # First the model's outer box: only rays that enter it, nearer than what is there, go on.
     e1, e2 = (model.box_lo - o)[:, None] * inv, (model.box_hi - o)[:, None] * inv
     lo_t, hi_t = np.minimum(e1, e2), np.maximum(e1, e2)
@@ -1228,6 +1329,56 @@ def draw_model(fr: Frame, view: View, model: Model, pos, yaw: float, scale: floa
     axis = tmin[:, sel, best].argmax(0)
     idx = rays[sel]
     dl = d[idx]
+    _shade_hits(fr, view, model, w, colours, idx, best, t, axis, dl, o, r0, c0, c1 - c0, rot)
+
+
+def _cast_box_by_box(view: View, placed: Placed, o, inv, depth, r0, r1, c0, c1):
+    """For a model filling much of the screen: each box against only the rays inside its own
+    projected rectangle, keeping the nearest hit per ray. (idx, box, t, axis) or None."""
+    model = placed.model
+    width = c1 - c0
+    n = (r1 - r0) * width
+    best_t = depth.astype(np.float32).copy()
+    best_box = np.full(n, -1, np.int32)
+    best_axis = np.zeros(n, np.int8)
+    corners = placed.box_corners - view.C                                   # (boxes, 8, 3)
+    cz = corners @ view.f
+    cx = view.cols / 2 + view.fx * (corners @ view.r) / np.maximum(cz, 1e-3)
+    cy = view.rows / 2 - view.fy * (corners @ view.u) / np.maximum(cz, 1e-3)
+    lo_all, hi_all = model.lo.astype(np.float32), model.hi.astype(np.float32)
+    for b in range(len(model.lo)):
+        if cz[b].max() <= 0.05:
+            continue                                                        # wholly behind the eye
+        if cz[b].min() > 0.3:
+            a0, a1 = max(r0, int(cy[b].min()) - 1), min(r1, int(cy[b].max()) + 2)
+            b0, b1 = max(c0, int(cx[b].min()) - 1), min(c1, int(cx[b].max()) + 2)
+        else:
+            a0, a1, b0, b1 = r0, r1, c0, c1
+        if a0 >= a1 or b0 >= b1:
+            continue
+        rr, cc = np.mgrid[a0 - r0:a1 - r0, b0 - c0:b1 - c0]
+        rays = (rr * width + cc).ravel()
+        iv = inv[:, rays]
+        t1 = (lo_all[b][:, None] - o[:, None]) * iv
+        t2 = (hi_all[b][:, None] - o[:, None]) * iv
+        tmin, tmax = np.minimum(t1, t2), np.maximum(t1, t2)
+        tn = np.maximum(np.maximum(tmin[0], tmin[1]), tmin[2])
+        tf = np.minimum(np.minimum(tmax[0], tmax[1]), tmax[2])
+        win = (tn < tf) & (tn > 1e-3) & (tn < best_t[rays])
+        if win.any():
+            hit = rays[win]
+            best_t[hit] = tn[win]
+            best_box[hit] = b
+            best_axis[hit] = tmin[:, win].argmax(0)
+    idx = np.nonzero(best_box >= 0)[0]
+    if not len(idx):
+        return None
+    return idx, best_box[idx], best_t[idx], best_axis[idx].astype(np.int64)
+
+
+def _shade_hits(fr: Frame, view: View, model: Model, w: World, colours, idx, best, t, axis, dl, o, r0, c0, width,
+                rot):
+    """Light the faces the rays hit, put the textures on them, haze them, and write them in."""
     normal = np.zeros((len(idx), 3))
     normal[np.arange(len(idx)), axis] = -np.sign(dl[np.arange(len(idx)), axis])
     nw = normal @ rot.T
@@ -1284,7 +1435,7 @@ def draw_model(fr: Frame, view: View, model: Model, pos, yaw: float, scale: floa
     fog = (np.clip((t - 30) / (FAR - 30), 0, 1) ** 1.25)[:, None]
     bg = _mix(bg, haze, fog)
     fg = _mix(fg, haze, np.minimum(1, fog * 1.1))
-    rr, cc = np.divmod(idx, c1 - c0)
+    rr, cc = np.divmod(idx, width)
     rr, cc = rr + r0, cc + c0
     fr.bg[rr, cc] = bg
     fr.fg[rr, cc] = fg
@@ -1377,24 +1528,6 @@ def kart_particles(k: dict, clock: int, index: int, w: World) -> list:
 # The HUD: text on the ASCII screen, a 3 x 5 pixel font on the unipixel screen
 # ---------------------------------------------------------------------------
 
-_FONT_ROWS = {
-    "A": "010101111101101", "B": "110101110101110", "C": "011100100100011", "D": "110101101101110",
-    "E": "111100110100111", "F": "111100110100100", "G": "011100101101011", "H": "101101111101101",
-    "I": "111010010010111", "J": "001001001101010", "K": "101101110101101", "L": "100100100100111",
-    "M": "101111111101101", "N": "110101101101101", "O": "010101101101010", "P": "110101110100100",
-    "Q": "010101101110011", "R": "110101110101101", "S": "011100010001110", "T": "111010010010010",
-    "U": "101101101101111", "V": "101101101101010", "W": "101101111111101", "X": "101101010101101",
-    "Y": "101101010010010", "Z": "111001010100111", "0": "111101101101111", "1": "010110010010111",
-    "2": "110001010100111", "3": "110001010001110", "4": "101101111001001", "5": "111100110001110",
-    "6": "011100110101010", "7": "111001010010010", "8": "010101010101010", "9": "010101011001110",
-    " ": "000000000000000", ".": "000000000000010", ":": "000010000010000", "-": "000000111000000",
-    "/": "001001010100100", "!": "010010010000010", "?": "110001010000010", "<": "001010100010001",
-    ">": "100010001010100", "'": "010010000000000", "+": "000010111010000", ",": "000000000010100",
-    "(": "010100100100010", ")": "010001001001010", "=": "000111000111000", "_": "000000000000111",
-    "*": "000101010101000", "[": "110100100100110", "]": "011001001001011", "#": "101111101111101",
-    "%": "101001010100101", "@": "010101111100011", "|": "010010010010010", "~": "000011110000000",
-}
-FONT = {ch: np.array([int(b) for b in bits], bool).reshape(5, 3) for ch, bits in _FONT_ROWS.items()}
 WHITE, GREY, YELLOW = (240, 240, 245), (160, 165, 180), (255, 220, 70)
 ORDINALS = {1: "ST", 2: "ND", 3: "RD"}
 
@@ -1508,7 +1641,8 @@ class Hud:
         x0, y0 = int(x * self.ux), int(y * self.uy)
         key = (w.index, nw, nh)
         if w.minimap is None or w.minimap[0] != key:
-            full = np.isin(w.surface[::-1], [ord(c) for c in ROAD])     # north up
+            band = (w.station >= 0) & (np.abs(np.nan_to_num(w.lateral, nan=99.0)) <= HALF + KERB)
+            full = band[::-1]                                             # the road itself, north up
             xs = np.linspace(0, MAP, nw + 1).astype(int)[:-1]
             ys = np.linspace(0, MAP, nh + 1).astype(int)[:-1]
             road = np.maximum.reduceat(np.maximum.reduceat(full, ys, axis=0), xs, axis=1)
@@ -1645,15 +1779,14 @@ def render_process(w: World, camera: Unit, karts: list, items: Unit, boxes: Unit
     slicks = [(iv[f"x{s}"], iv[f"y{s}"]) for s in range(ITEM_SLOTS) if iv[f"kind{s}"] == SLICK]
     draw_sky(fr, view, w, clock)
     draw_ground(fr, view, w, clock, [(k["x"], k["y"], k["z"], k["heading"]) for k in kv], {"slicks": slicks})
-    cx, cy = view.C[0], view.C[1]
-    fwd = view.f[:2] / max(1e-6, np.linalg.norm(view.f[:2]))
-    for kind, x, y, yaw, s in w.objects:
-        dx, dy = x - cx, y - cy
-        dist2 = dx * dx + dy * dy
-        if dist2 > (120.0 if WEB else SCENERY_FAR) ** 2 or (dx * fwd[0] + dy * fwd[1] < -12 and kind != "gate"):
-            continue
-        model = MODELS[kind]
-        draw_model(fr, view, model, (x, y, 0.0), yaw, s, _static_colours(kind), w, clock)
+    placed, centres, radii, colours = scenery(w)
+    v = centres - view.C                                   # cull the whole scenery at once
+    z, x = v @ view.f, v @ view.r
+    far = 120.0 if WEB else SCENERY_FAR
+    seen = (z > -radii) & (z < far + radii) & (np.abs(x) - radii < (z + radii) * cols / 2 / view.fx)
+    for i in np.nonzero(seen)[0]:
+        p = placed[i]
+        draw_model(fr, view, p.model, None, 0.0, 1.0, colours[i], w, clock, placed=p)
     for b, (bx, by) in enumerate(w.boxes[:BOX_SLOTS]):
         wait = bv[f"b{b}"]
         if wait > 25:
@@ -1731,6 +1864,8 @@ class Race:
                  view: int = 0):
         self.track, self.klass, self.autopilot = track, klass, autopilot
         self.w = world(track)
+        sky_bake(self.w)                                    # the circuit's looks, made once
+        ground_bake(self.w)
         self.rng = random.Random(seed)
         self.karts = grid_karts(self.w, klass, self.rng)
         self.controls = [CONTROLS.new() for _ in range(KARTS)]
@@ -1868,7 +2003,7 @@ class Window:
             cw = width // cols
             ch = max(cw * 2, 10)
             return cols, height // ch, cw / ch, (cw, ch)
-        p = max(3, width // (112 if WEB else 192))
+        p = max(3, width // (112 if WEB else 180))
         return width // p, height // p, 1.0, (p, p)
 
     def _font(self, cw: int, ch: int):
@@ -1908,26 +2043,7 @@ class Window:
                 blits.append((surf, (ox + c * cw, oy + r * ch)))
             self.surface.blits(blits, doreturn=False)
             return
-        codes = unit_codes(screen["codes"]).reshape(rows, cols)
-        rgba = UNI_LUT[codes].astype(np.float32)
-        alpha = rgba[..., 3:] / 255
-        if self.prev is None or self.prev.shape != rgba[..., :3].shape:
-            self.prev = rgba[..., :3].copy()
-        out = alpha * rgba[..., :3] + (1 - alpha) * self.prev
-        self.prev = out
-        pic = pg.surfarray.make_surface(np.ascontiguousarray(out.astype(np.uint8).swapaxes(0, 1)))
-        self.surface.blit(pg.transform.scale(pic, (cols * cw, rows * ch)), (ox, oy))
-        if cw >= 4:
-            if self.grille is None or self.grille[0] != (cols, rows, cw):
-                g = pg.Surface((cols * cw, rows * ch))
-                g.fill((255, 0, 255))
-                for c in range(cols + 1):
-                    g.fill((0, 0, 0), (c * cw, 0, 1, rows * ch))
-                for r in range(rows + 1):
-                    g.fill((0, 0, 0), (0, r * ch, cols * cw, 1))
-                g.set_colorkey((255, 0, 255))
-                self.grille = ((cols, rows, cw), g)
-            self.surface.blit(self.grille[1], (ox, oy))
+        SCREEN.paint(pg, self.surface, unit_codes(screen["codes"]).reshape(rows, cols), cw, (ox, oy))
 
 
 def _load_font(pg, path, size):
@@ -1989,7 +2105,9 @@ async def play(pygame, surface=None, frames: int | None = None, autopilot: bool 
     win = Window(pygame, surface)
     clock = pygame.time.Clock()
     records = load_records()
-    menu = {"track": track, "klass": klass, "screen": screen, "view": view, "row": 0}
+    if screen == "unipixel":
+        SCREEN.on = True                           # one switch for the whole arcade (F2)
+    menu = {"track": track, "klass": klass, "screen": "unipixel" if SCREEN.on else "ascii", "view": view, "row": 0}
     in_menu = not autopilot
     race = Race(track, klass, autopilot=True, view=view) if in_menu else Race(track, klass, autopilot=autopilot,
                                                                               view=view)
@@ -1997,13 +2115,25 @@ async def play(pygame, surface=None, frames: int | None = None, autopilot: bool 
     was = set()
     last_frame = time.perf_counter()
 
+    def loading():
+        """A word on the screen while a circuit is built for the first time."""
+        if menu["track"] not in _BUILT:
+            surface.fill((8, 10, 18))
+            font = pygame.font.Font(font_file("dejavusansmono", "monospace"), max(18, surface.get_height() // 24))
+            text = font.render(f"building {TRACKS[menu['track']]['name']} ...", True, (240, 220, 90))
+            surface.blit(text, ((surface.get_width() - text.get_width()) // 2, surface.get_height() // 2))
+            pygame.display.flip()
+            _BUILT.add(menu["track"])
+
     def start():
         nonlocal race, in_menu
+        loading()
         race = Race(menu["track"], menu["klass"], seed=random.randrange(1 << 30), view=menu["view"])
         in_menu = False
 
     def to_menu():
         nonlocal race, in_menu
+        loading()
         race = Race(menu["track"], menu["klass"], seed=random.randrange(1 << 30), autopilot=True, view=menu["view"])
         in_menu = True
 
@@ -2018,6 +2148,8 @@ async def play(pygame, surface=None, frames: int | None = None, autopilot: bool 
             key = event.key if event.type == pygame.KEYDOWN else None
             if key == pygame.K_F8:
                 audio.toggle()
+            if key == pygame.K_F2:
+                SCREEN.toggle()
             if in_menu:
                 if key in (pygame.K_ESCAPE, pygame.K_q) or button == "back":
                     audio.engine(None)
@@ -2044,7 +2176,7 @@ async def play(pygame, surface=None, frames: int | None = None, autopilot: bool 
                 menu["view"] = (menu["view"] + 1) % len(VIEWS)
                 race.set_view(menu["view"])
             elif key == pygame.K_t:
-                menu["screen"] = SCREENS[(SCREENS.index(menu["screen"]) + 1) % len(SCREENS)]
+                SCREEN.toggle()
             elif key == pygame.K_u:
                 show_units = not show_units
             elif race.phase() == RESULTS and key in (pygame.K_RETURN, pygame.K_KP_ENTER):
@@ -2078,6 +2210,7 @@ async def play(pygame, surface=None, frames: int | None = None, autopilot: bool 
                 to_menu()
         k = KART.read(race.karts[0])
         audio.engine(None if in_menu or paused else abs(k["speed"]) / (CLASSES[race.klass] * BOOST_FACTOR))
+        menu["screen"] = "unipixel" if SCREEN.on else "ascii"
         cols, rows, aspect, _ = win.grid(menu["screen"])
         scr = race.render(menu["screen"], cols, rows, aspect, records, menu if in_menu else None)
         win.paint(scr, menu["screen"])
@@ -2092,6 +2225,9 @@ async def play(pygame, surface=None, frames: int | None = None, autopilot: bool 
     return True
 
 
+_BUILT: set = set()                       # circuits already built in this run (no loading word)
+
+
 def menu_change(menu: dict, step: int):
     row = MENU_ITEMS[menu["row"]]
     if row == "track":
@@ -2099,7 +2235,7 @@ def menu_change(menu: dict, step: int):
     elif row == "speed":
         menu["klass"] = KLASS_OF[(KLASS_OF.index(menu["klass"]) + step) % len(KLASS_OF)]
     elif row == "screen":
-        menu["screen"] = SCREENS[(SCREENS.index(menu["screen"]) + step) % len(SCREENS)]
+        SCREEN.toggle()
     else:
         menu["view"] = (menu["view"] + step) % len(VIEWS)
 

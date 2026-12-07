@@ -38,6 +38,38 @@ First public version.
 - `examples/unit_racer.py`: a racing game whose 625 × 625 monitor is a depth-8 Unit and whose
   every process (track, input, drivers, physics, contact, race, render) maps Units to Units.
   Races are a distance driven on the road (off-road driving does not count), not laps.
+- A unipixel screen for the whole arcade (`examples/unitpixel.py`, F2 or PIX): every game and the
+  chooser drawn as cells of colour and opacity on an LED panel, each frame a Unit of palette codes
+  (shared with Unit Kart, whose palettes moved there). Each game draws its own unipixel screen
+  straight onto the grid (`pixels`, with `Pixels`: shapes, gradients, outlined crisp sprites and
+  a 3 × 5 pixel font) instead of having its ordinary screen shrunk: Hopper's lake across the whole
+  screen, Chess's pixel-art pieces, a camera following your car in the Racer with a minimap,
+  shaded bricks, paddles and chooser cards. 10–18 ms a frame.
+- Unit Hopper is a moose by a Finnish lake: it hops saplings, spruces, woodpiles and mosquitoes and
+  ducks loons, in front of a lake mirroring the far shore's spruce forest and a red sauna cabin,
+  with northern lights at night.
+- `examples/unitscreen.py`: what is on your monitor (or any picture), drawn with unipixels.
+- Unit Kart drifts are easier and worth it: hold the hop key and steer in either order to start one
+  (no more timing the steer to the hop), mini-turbos charge a little sooner, the grip turns wider
+  at speed while a drift keeps its full turn, and every circuit has two new hairpins where a drift
+  is 10–16% faster than the grip. The computer drivers drift through them too.
+- Unit Chess thinks in worker processes instead of threads, so the board draws without waiting on
+  the engine (in a browser it still thinks between frames).
+- The core library is faster: `repr` and `is_text` of a long text Unit are instant (a Unit
+  made from text knows it is text), `save` of text more than twice as fast, `find` about 7x
+  (it compares only where the first cell matches), `diff` and `hash` 2-3x, `from_values` of
+  floats 4-5x, `to_bytes` / `from_bytes` about 2x (identical bytes), `Unit.from_image` about
+  8x and `to_image` faster (numpy, identical pictures). Character Units (`from_chars`) read
+  cells, slices and branches straight from their string, without building a cell per character.
+- Fixed: `with_value_at` with a negative index copied every cell instead of refusing it.
+- `corpus.text`: the invisible characters in its control-character pattern are written as escapes.
+- `Unit.with_values_at({index: value})`: many cells changed in one new Unit. `Layout.set` uses
+  it and `Layout.read` remembers the Units it read, so game state costs a third of what it did.
+- Unit Kart is faster (the ground and the sky baked once per circuit, scenery placed once, big
+  models cast box by box): about 21 ms a frame on the ASCII screen at full size, 28 ms on the
+  unipixel one. Steering eases in and out; the minimap shows only the road.
+- The arcade's chooser shows your record on each game's card; Unit Hopper's sky turns from day
+  to dusk to night (moon and stars) as you run.
 - Unit Kart (`examples/unit_kart.py`, in the arcade and its web build): a kart race on a screen of
   ASCII characters over a 3D engine (a ray per cell: the ground plane, box models, a depth buffer),
   with a second screen of unipixels (a colour and an opacity each); three circuits, six drivers,

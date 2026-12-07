@@ -123,6 +123,65 @@ class ValueTests(unittest.TestCase):
         hello = Unit("hello world")
         self.assertEqual(hello.replace(hello.path_of(0), "Jello").text, "Jello world")
 
+    def test_with_values_at(self):
+        u = Unit.from_values([0] * 25)
+        many = u.with_values_at({0: 3, 7: True, 24: "x"})
+        one_by_one = u.with_value_at(0, 3).with_value_at(7, True).with_value_at(24, "x")
+        self.assertEqual(many.cells, one_by_one.cells)
+        self.assertEqual(u.cells, (0,) * 25)                          # the original is unchanged
+        self.assertIs(u.with_values_at({}), u)
+        self.assertEqual(Unit("a").with_values_at({3: 1}).cells, ("a", None, None, 1))
+        with self.assertRaises(TypeError):                           # not something a cell holds
+            u.with_values_at({1: object()})
+
+    def test_negative_indexes_are_refused(self):
+        u = Unit.from_values([1, 2, 3])
+        with self.assertRaises(IndexError):
+            u.with_value_at(-1, 9)                                     # it used to copy every cell
+        with self.assertRaises(IndexError):
+            u.with_values_at({0: 5, -2: 9})
+        self.assertEqual(u.cells, (1, 2, 3))
+
+    def test_is_text_for_every_way_of_making_a_unit(self):
+        self.assertTrue(Unit("hello world").is_text())
+        self.assertTrue(Unit.from_values(["hello", " ", "world"]).is_text())
+        self.assertFalse(Unit.from_values(["hel", "lo"]).is_text())   # not how the text splits
+        self.assertFalse(Unit.from_values(["a", 1]).is_text())
+        self.assertFalse(Unit.from_chars("ab").is_text())
+        self.assertTrue(Unit.from_chars("a ").is_text())
+        big = Unit("word " * 100000)
+        self.assertTrue(big.is_text())
+        self.assertTrue(repr(big).startswith("Unit.from_values(["))        # quick: no re-tokenising
+
+    def test_equal_units_hash_alike_and_kinds_stay_apart(self):
+        a, b = Unit.from_values([1, "x", None, 0.5]), Unit.from_values([1, "x", None, 0.5])
+        self.assertEqual(a, b)
+        self.assertEqual(hash(a), hash(b))
+        self.assertEqual(len({a, b}), 1)
+        self.assertNotEqual(Unit.from_values([1]), Unit.from_values([True]))
+        self.assertNotEqual(Unit.from_values([1]), Unit.from_values([1.0]))
+        self.assertEqual(len({Unit.from_values([1]), Unit.from_values([True]), Unit.from_values([1.0])}), 3)
+        self.assertEqual(Unit.from_chars("ab"), Unit.from_values(["a", "b"]))
+        self.assertEqual(hash(Unit.from_chars("ab")), hash(Unit.from_values(["a", "b"])))
+
+    def test_find_repeats_overlaps_and_kinds(self):
+        u = Unit.from_values(["a", "a", "a", 1, True, 1, "a"])
+        self.assertEqual([u.index_of(p) for p in u.find(["a", "a"])], [0, 1])
+        self.assertEqual([u.index_of(p) for p in u.find([1])], [3, 5])        # not the True
+        self.assertEqual([u.index_of(p) for p in u.find([True, 1])], [4])
+        self.assertEqual(u.find(["b"]), [])
+        self.assertEqual(u.find([]), [])
+        self.assertEqual([u.index_of(p) for p in Unit("to be or not to be").find("to be")], [0, 8])
+
+    def test_character_units_answer_without_making_their_cells(self):
+        u = Unit.from_chars("abcdefghij" * 1000)
+        self.assertEqual((u.value_at(3), u[3], u[-1], u[10 ** 4], u[2:5]), ("d", "d", "j", None, ("c", "d", "e")))
+        self.assertEqual(u.cells_at(9998, 4), ("i", "j", None, None))
+        self.assertEqual(u.subunit((0,)), Unit.from_chars(u.text[:5 ** (u.depth() - 1)]))
+        self.assertEqual(list(u)[:3], ["a", "b", "c"])
+        self.assertIsNone(u._cells)                                   # still just the string
+        self.assertEqual(u.value_at(3), Unit.from_values(list(u.text)).value_at(3))
+
     def test_numpy_values(self):
         try:
             import numpy as np

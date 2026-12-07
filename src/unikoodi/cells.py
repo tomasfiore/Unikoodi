@@ -126,6 +126,10 @@ def check(value):
         if value == "":
             raise ValueError("a word cell cannot be empty")
         return value
+    if type(value) is float:                       # the common unorm case, without the numbers ABCs
+        if not 0.0 <= value <= 1.0:                # also rejects nan
+            raise ValueError(f"unorm cells hold 0.0-1.0, got {value}")
+        return value
     if isinstance(value, Colour):
         if not all(isinstance(c, numbers.Integral) and 0 <= c <= 255 for c in value):
             raise ValueError(f"colour channels must be 0-255, got {tuple(value)}")
@@ -226,21 +230,49 @@ class Packer:
 
     def feed(self, cells) -> bytes:
         out = bytearray()
+        append, words = out.append, _WORD_BYTES
+        prev, run, empty = self._prev, self._run, self._empty
         for c in cells:
             if c is None:
-                self._flush_run(out)
-                self._empty += 1
+                if run:
+                    append(_REPEAT)
+                    _varint(run, out)
+                    run = 0
+                empty += 1
                 continue
-            if self._empty:
-                out.append(_EMPTY)
-                _varint(self._empty, out)
-                self._empty, self._prev = 0, None
-            if self._prev is not None and same(c, self._prev[0]):
-                self._run += 1
+            if empty:
+                append(_EMPTY)
+                _varint(empty, out)
+                empty, prev = 0, None
+            if prev is not None and c == prev[0] and type(c) is type(prev[0]):   # same(), inlined
+                run += 1
                 continue
-            self._flush_run(out)
-            _pack_one(c, out)
-            self._prev = (c,)
+            if run:
+                append(_REPEAT)
+                _varint(run, out)
+                run = 0
+            if type(c) is str:                       # words, the usual cell: their bytes cached
+                b = words.get(c)
+                if b is None:
+                    raw = c.encode("utf-8")
+                    head = bytearray([_WORD])
+                    _varint(len(raw), head)
+                    b = bytes(head) + raw
+                    if len(words) < 65536:
+                        words[c] = b
+                out += b
+            elif type(c) is int:
+                z = c << 1 if c >= 0 else (-c << 1) - 1      # zigzag
+                if z < 0x80:                                  # one byte: the usual small int
+                    append(_INT)
+                    append(z)
+                else:
+                    append(_INT)
+                    _varint(z, out)
+            else:
+                _pack_one(c, out)
+            prev = (c,)
+        self._prev, self._run, self._empty = prev, run, empty
         return bytes(out)
 
     def _flush_run(self, out: bytearray):
@@ -255,6 +287,9 @@ class Packer:
         if self._empty:  # trailing empties are padding: they are implied by the depth
             self._empty = 0
         return bytes(out)
+
+
+_WORD_BYTES: dict = {}     # word -> its packed bytes (tag, length, UTF-8), for the commonest words
 
 
 def pack(cells) -> bytes:
@@ -306,7 +341,51 @@ def iter_unpack(data):
 
 def unpack(data: bytes) -> list:
     """The cells `pack` wrote (without the trailing empty cells, which it leaves out)."""
-    return list(iter_unpack(data))
+    out = []
+    append, intern, words = out.append, sys.intern, {}
+    i, n, last = 0, len(data), None
+    while i < n:
+        tag = data[i]
+        i += 1
+        if tag == _WORD:
+            size = data[i]
+            if size < 0x80:
+                i += 1
+            else:
+                size, i = _read_varint(data, i)
+            raw = data[i:i + size]
+            last = words.get(raw)
+            if last is None:
+                last = words[raw] = intern(raw.decode("utf-8"))
+            i += size
+        elif tag == _REPEAT or tag == _EMPTY:
+            count, i = _read_varint(data, i)
+            out.extend([last if tag == _REPEAT else None] * count)
+            continue
+        elif tag == _INT:
+            z = data[i]
+            if z < 0x80:
+                i += 1
+            else:
+                z, i = _read_varint(data, i)
+            last = z >> 1 if not z & 1 else -((z + 1) >> 1)
+        elif tag == _FALSE:
+            last = False
+        elif tag == _TRUE:
+            last = True
+        elif tag == _RGB:
+            last = Colour(data[i], data[i + 1], data[i + 2])
+            i += 3
+        elif tag == _RGBA:
+            last = Colour(data[i], data[i + 1], data[i + 2], data[i + 3])
+            i += 4
+        elif tag == _UNORM:
+            last = struct.unpack_from("<d", data, i)[0]
+            i += 8
+        else:
+            raise ValueError(f"bad cell tag {tag} at byte {i - 1}")
+        append(last)
+    return out
 
 
 # --- version-1 cells -------------------------------------------------------------

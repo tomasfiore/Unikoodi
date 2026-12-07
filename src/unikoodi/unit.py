@@ -24,13 +24,14 @@ class Unit:
     safely between models, threads and dict keys.
     """
 
-    __slots__ = ("_cells", "_chars", "_depth", "_key", "_text")
+    __slots__ = ("_cells", "_chars", "_depth", "_key", "_text", "_istext")
 
     def __init__(self, text: str = ""):
         if not isinstance(text, str):
             raise TypeError("text must be a str; use Unit.from_values for other cells")
         self._init(tuple(tokenize(text)))
         object.__setattr__(self, "_text", text)
+        object.__setattr__(self, "_istext", True)            # its cells are the words of text
 
     def _init(self, cells: tuple):
         end = len(cells)
@@ -42,6 +43,7 @@ class Unit:
         object.__setattr__(self, "_depth", self.depth_for(len(cells)))
         object.__setattr__(self, "_key", None)
         object.__setattr__(self, "_text", None)
+        object.__setattr__(self, "_istext", None)
 
     @classmethod
     def _make(cls, cells) -> "Unit":
@@ -66,7 +68,7 @@ class Unit:
             raise TypeError("text must be a str")
         u = cls.__new__(cls)
         for name, value in (("_cells", None), ("_chars", text), ("_depth", cls.depth_for(len(text))),
-                            ("_key", None), ("_text", text)):
+                            ("_key", None), ("_text", text), ("_istext", None)):
             object.__setattr__(u, name, value)
         return u
 
@@ -198,7 +200,7 @@ class Unit:
 
     def cells_at(self, start: int, size: int) -> tuple:
         """Cells start..start+size, padded with None (cheap for huge Units)."""
-        part = self.cells[start:start + size]
+        part = tuple(self._chars[start:start + size]) if self._cells is None else self._cells[start:start + size]
         return part + (None,) * (size - len(part))
 
     def get(self, path):
@@ -211,7 +213,9 @@ class Unit:
         """The value of cell `index` (None for padding)."""
         if not 0 <= index < self.capacity():
             raise IndexError(f"index {index} out of range for capacity {self.capacity()}")
-        return self.cells[index] if index < len(self.cells) else None
+        if self._cells is None:                       # a character Unit: read its string
+            return self._chars[index] if index < len(self._chars) else None
+        return self._cells[index] if index < len(self._cells) else None
 
     def value(self, path):
         """The value of the cell at a full `path`."""
@@ -223,11 +227,28 @@ class Unit:
 
     def with_value_at(self, index: int, value) -> "Unit":
         """New Unit with cell `index` set to `value` (it may lie in the padding or beyond)."""
+        if index < 0:
+            raise IndexError(f"index {index} out of range: cells are counted from 0")
         value = _cells.check(value)
         cells = self.cells
         if index >= len(cells):
             cells = cells + (None,) * (index + 1 - len(cells))
         return Unit._make(cells[:index] + (value,) + cells[index + 1:])
+
+    def with_values_at(self, changes: dict) -> "Unit":
+        """New Unit with many cells set at once: {index: value}. One new Unit for all of them,
+        where with_value_at would make one per cell."""
+        if not changes:
+            return self
+        if min(changes) < 0:
+            raise IndexError(f"index {min(changes)} out of range: cells are counted from 0")
+        cells = list(self.cells)
+        top = max(changes)
+        if top >= len(cells):
+            cells += [None] * (top + 1 - len(cells))
+        for index, value in changes.items():
+            cells[index] = _cells.check(value)
+        return Unit._make(cells)
 
     def with_value(self, path, value) -> "Unit":
         """New Unit with the cell at full `path` set to `value`."""
@@ -267,7 +288,9 @@ class Unit:
     def subunit(self, path) -> "Unit":
         """The branch at `path` as its own Unit (trailing padding dropped)."""
         start, size = self.span(path)
-        return Unit._make(self.cells[start:start + size])
+        if self._cells is None:                       # a character Unit's branch is one too
+            return Unit.from_chars(self._chars[start:start + size])
+        return Unit._make(self._cells[start:start + size])
 
     def with_subunit(self, path, unit: "Unit") -> "Unit":
         """New Unit with the branch at `path` replaced by `unit`'s cells.
@@ -313,7 +336,6 @@ class Unit:
         source = self.padded() if include_padding else self.cells
         return Unit.from_values(fn(c) for c in source)
 
-
     def zip_with(self, other: "Unit", fn) -> "Unit":
         """New Unit from `fn(a, b) -> value` over both Units' cells, lined up at the larger depth."""
         depth = max(self._depth, other.depth())
@@ -339,7 +361,7 @@ class Unit:
         depth = max(self._depth, other.depth())
         a, b = self.padded(depth), other.padded(depth)
         return [(self.path_at(i, depth), x, y) for i, (x, y) in enumerate(zip(a, b))
-                if not _cells.same(x, y)]
+                if x is not y and not (x == y and type(x) is type(y))]      # _cells.same, inlined
 
     def patch(self, changes) -> "Unit":
         """Apply (path, _, new_value) changes as produced by `diff`."""
@@ -375,12 +397,15 @@ class Unit:
 
     def find(self, sub) -> list:
         """Paths where the cells of `sub` (text, a Unit or a list of values) start."""
-        seq = _cells.key(Unit(sub).cells if isinstance(sub, str) else
-                         sub.cells if isinstance(sub, Unit) else [_cells.check(v) for v in sub])
+        seq = (Unit(sub).cells if isinstance(sub, str) else
+               sub.cells if isinstance(sub, Unit) else tuple(_cells.check(v) for v in sub))
         if not seq:
             return []
-        mine, n = _cells.key(self.cells), len(seq)
-        return [self.path_of(i) for i in range(len(mine) - n + 1) if mine[i:i + n] == seq]
+        mine, n = self.cells, len(seq)
+        first, kind, key = seq[0], type(seq[0]), _cells.key(seq)
+        # Only where the first cell matches is the rest compared.
+        return [self.path_of(i) for i, c in enumerate(mine[:len(mine) - n + 1])
+                if c == first and type(c) is kind and (n == 1 or _cells.key(mine[i:i + n]) == key)]
 
     def to_chars(self) -> str:
         """One character per cell (`unikoodi.cells.encode_v1`), for views that show cells as text.
@@ -394,8 +419,12 @@ class Unit:
     # --- storage and messaging ----------------------------------------------
 
     def is_text(self) -> bool:
-        """True when the cells are exactly the words of `text` (so the text alone stores them)."""
-        return all(isinstance(c, str) for c in self.cells) and tokenize(self.text) == list(self.cells)
+        """True when the cells are exactly the words of `text` (so the text alone stores them).
+        Known at once for a Unit made from text; worked out once for any other."""
+        if self._istext is None:
+            yes = all(isinstance(c, str) for c in self.cells) and tokenize(self.text) == list(self.cells)
+            object.__setattr__(self, "_istext", yes)
+        return self._istext
 
     def to_dict(self) -> dict:
         """Plain JSON-safe dict that round-trips exactly."""
@@ -506,33 +535,35 @@ class Unit:
         return len(self._chars) if self._chars is not None else len(self._cells)
 
     def __iter__(self):
-        return iter(self.cells)
+        return iter(self._chars if self._cells is None else self._cells)
 
     def __getitem__(self, index):
         """A cell (None past the end) or, for a slice, a tuple of cells."""
+        seq = self._chars if self._cells is None else self._cells   # a character Unit: its string
         if isinstance(index, slice):
-            return self.cells[index]
+            return tuple(seq[index])
         if index < 0:
-            index += len(self.cells)
-        return self.cells[index] if 0 <= index < len(self.cells) else None
+            index += len(seq)
+        return seq[index] if 0 <= index < len(seq) else None
 
     def __str__(self) -> str:
         return self.text
 
-    def _cmp_key(self) -> tuple:
-        if self._key is None:
-            object.__setattr__(self, "_key", _cells.key(self.cells))
-        return self._key
-
     def __eq__(self, other) -> bool:
+        """Equal cells, kinds kept apart (cells 1, True and 1.0 differ)."""
         if not isinstance(other, Unit):
             return NotImplemented
+        if self is other:
+            return True
         if self._chars is not None and other._chars is not None:  # two character Units
             return self._chars == other._chars
-        return self.cells == other.cells and self._cmp_key() == other._cmp_key()
+        mine, theirs = self.cells, other.cells
+        return mine == theirs and all(type(a) is type(b) for a, b in zip(mine, theirs))
 
     def __hash__(self) -> int:
-        return hash(self._cmp_key())
+        if self._key is None:                       # equal Units have equal cells: hash those
+            object.__setattr__(self, "_key", hash(self.cells))
+        return self._key
 
     def __add__(self, other) -> "Unit":
         """Concatenate the cells of another Unit, or of a str's words."""
@@ -546,7 +577,7 @@ class Unit:
         return (Unit.from_bytes, (self.to_bytes(),))
 
     def __repr__(self) -> str:
-        if self.is_text() and len(self.text) <= 60:
+        if len(self) <= 60 and self.is_text() and len(self.text) <= 60:
             return f"Unit({self.text!r})"
         shown = ", ".join(map(repr, self.cells[:8]))
         more = f", … {len(self.cells)} cells" if len(self.cells) > 8 else ""

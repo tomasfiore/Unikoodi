@@ -78,6 +78,7 @@ class Layout:
             self.fields[name] = (at, kind, arg)
             at += arg if kind == "count" else arg[0] if kind == "fixed" else self.WIDTHS[kind]
         self.size = at
+        self._memo: dict = {}                             # id -> (Unit, its fields), see read
 
     def new(self, **values) -> Unit:
         blank = {"int": [0], "bool": [False], "unorm": [0.0], "pos": [0] * LEVELS, "signed": [0.5]}
@@ -103,6 +104,7 @@ class Layout:
         return n / SCALE if kind == "pos" else n
 
     def set(self, state: Unit, **values) -> Unit:
+        changes = {}
         for name, value in values.items():
             at, kind, arg = self.fields[name]
             if kind == "bool":
@@ -126,11 +128,18 @@ class Layout:
                     n, digit = divmod(n, 5)
                     cells.insert(0, digit)
             for i, cell in enumerate(cells):
-                state = state.with_value(state.path_of(at + i), cell)
-        return state
+                changes[at + i] = cell
+        return state.with_values_at(changes)
 
     def read(self, state: Unit) -> dict:
-        return {name: self.get(state, name) for name in self.fields}
+        """All fields as a dict (a fresh one: change it freely). Units never change, so the last
+        few Units read are remembered and read again for free."""
+        hit = self._memo.get(id(state))
+        if hit is None or hit[0] is not state:
+            if len(self._memo) > 256:
+                self._memo.clear()
+            hit = self._memo[id(state)] = (state, {name: self.get(state, name) for name in self.fields})
+        return dict(hit[1])
 
 
 # ---------------------------------------------------------------------------
@@ -191,12 +200,14 @@ class Canvas:
         if xa < xb and ya < yb:
             self.cells[Y_PART[ya:yb, None] + X_PART[None, xa:xb]] = ord(char)
 
-    def disc(self, cx: float, cy: float, r: float, char: str):
-        (xa, xb), (ya, yb) = self._span(cx - r, cx + r), self._span(cy - r, cy + r)
+    def disc(self, cx: float, cy: float, r: float, char: str, ry: float | None = None):
+        """A disc (an ellipse `ry` high, if given)."""
+        ry = r if ry is None else ry
+        (xa, xb), (ya, yb) = self._span(cx - r, cx + r), self._span(cy - ry, cy + ry)
         if xa >= xb or ya >= yb:
             return
         ys, xs = np.arange(ya, yb), np.arange(xa, xb)
-        inside = ((ys[:, None] + 0.5) / SCALE - cy) ** 2 + ((xs[None, :] + 0.5) / SCALE - cx) ** 2 <= r * r
+        inside = (((ys[:, None] + 0.5) / SCALE - cy) / ry) ** 2 + (((xs[None, :] + 0.5) / SCALE - cx) / r) ** 2 <= 1
         self.cells[(Y_PART[ys][:, None] + X_PART[xs][None, :])[inside]] = ord(char)
 
     def branch(self, path, template):

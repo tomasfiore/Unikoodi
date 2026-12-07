@@ -19,6 +19,7 @@ Endpoints (JSON, gzip when the browser accepts it):
                                  125-cell window
     POST /api/image?mode=        raw picture bytes -> {"text", "colours"}: a 125 x 125 picture Unit
     GET  /talk                   talk through Units: your cube and Claude's (unikoodi.talk)
+    GET  /unipixel.js            the unipixel screen both pages can draw their cubes on (F2)
     GET  /api/talk?since=n       the messages from n on: author, text, cells
     POST /api/talk               {"text", "paint": {cell: "#rrggbb"}} -> your message, saved as a Unit
     POST /api/face?checkpoint=   raw picture bytes -> a picture-reading model's emotions for the face,
@@ -47,8 +48,10 @@ from ..emotion.config import EMOTION_COLOURS, EMOTION_SLOTS, LABELS, LIB, METRIC
 from ..emotion.data import gutenberg_body
 from ..unit import HEADER_SIZE, Unit
 
-PAGE = Path(__file__).resolve().parent / "static" / "index.html"
-TALK_PAGE = PAGE.with_name("talk.html")
+STATIC = Path(__file__).resolve().parent / "static"
+PAGES = {"/": "index.html", "/index.html": "index.html", "/talk": "talk.html", "/talk.html": "talk.html",
+         "/unipixel.js": "unipixel.js"}       # the unipixel screen both pages can switch to (F2)
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
 CUBE = 5 ** 6           # depth-6 Units: exactly the 25 x 25 x 25 cube, 15625 cells
 EAGER_GUESSES = 5 ** 5  # bigger Units get fill-in guesses per window, when the page asks
 MAX_IMAGE_BYTES = 40 * 1024 * 1024
@@ -92,6 +95,20 @@ def _colourer(name: str) -> UnitColourer:
     if isinstance(cached[1], Exception):
         raise cached[1]
     return cached[1]
+
+
+def _available(name: str) -> str:
+    """`name`, if it is a checkpoint whose file exists."""
+    if name not in CHECKPOINTS or not (MODEL_DIR / CHECKPOINTS[name]).exists():
+        raise ValueError(f"checkpoint '{name}' is not available yet")
+    return name
+
+
+def _model_fields(c: UnitColourer) -> dict:
+    """What every reading carries about the model that made it."""
+    licence_mode = c.extra.get("licence_mode")
+    return {"licence_mode": licence_mode, "labels": LABELS, "palette": [list(entry) for entry in c.palette],
+            "emotion_colours": emotion_colours(licence_mode), "thresholds": c.thresholds}
 
 
 def checkpoints() -> list:
@@ -193,6 +210,10 @@ def _cells_are_chars(header: dict) -> bool:
     return header["format"] == 1 or header["body"] == "cells"
 
 
+def _title(extra: dict, path: Path) -> str:
+    return (extra.get("title") or path.stem).split("\n")[0]
+
+
 def _book_entry(header: dict, book_id: str, **fields) -> dict:
     return {"id": book_id, "length": header["length"], "chars": _cells_are_chars(header),
             "parts": max(1, -(-header["length"] // CUBE)), **fields}
@@ -207,7 +228,7 @@ def books() -> list:
         language = extra.get("language", "")
         out.append(_book_entry(
             header, path.relative_to(BOOKS).as_posix(),
-            title=(extra.get("title") or path.stem).split("\n")[0],
+            title=_title(extra, path),
             authors=(extra.get("authors") or extra.get("author") or "").split(";")[0],
             language={"English": "en", "Finnish": "fi"}.get(language, language),
             era=extra.get("era") or "", copyright=extra.get("copyright", "")))
@@ -274,13 +295,21 @@ def book_part(book_id: str, part: int) -> dict:
     book = _open_book(path)
     parts = len(book["starts"]) - 1
     part = max(0, min(parts - 1, part))
-    extra = book["header"]["extra"]
     titles = _part_titles(path)
-    return {"id": book_id, "title": (extra.get("title") or path.stem).split("\n")[0],
+    return {"id": book_id, "title": _title(book["header"]["extra"], path),
             "part": part, "parts": parts, "start": part * CUBE,
             "part_title": titles[part] if part < len(titles) else "",
             "chess": book_id.startswith("chess/"), "chars": book["chars"],
             "text": book["text"][book["starts"][part]:book["starts"][part + 1]]}
+
+
+def _picture_unit(data: bytes, mode: str) -> Unit:
+    """Uploaded picture bytes as a 125 x 125 (depth-6) picture Unit."""
+    try:
+        return Unit.from_image(io.BytesIO(data), side=125, mode=mode)
+    except Exception as e:  # Pillow raises various errors for files it cannot read
+        raise ValueError("that file is not a picture this viewer can read "
+                         "(PNG, JPEG, GIF, BMP, WebP, TIFF, AVIF, ...)") from e
 
 
 def picture(data: bytes, mode: str) -> dict:
@@ -288,11 +317,7 @@ def picture(data: bytes, mode: str) -> dict:
     from ..image import MODES, to_characters
     if mode not in MODES:
         raise ValueError(f"mode must be one of {sorted(MODES)}")
-    try:
-        unit = Unit.from_image(io.BytesIO(data), side=125, mode=mode)
-    except Exception as e:  # Pillow raises various errors for files it cannot read
-        raise ValueError("that file is not a picture this viewer can read "
-                         "(PNG, JPEG, GIF, BMP, WebP, TIFF, AVIF, ...)") from e
+    unit = _picture_unit(data, mode)
     colours = [c.hex.upper() for c in unit.cells]
     return {"text": to_characters(unit, mode), "colours": colours, "mode": mode, "depth": unit.depth()}
 
@@ -338,7 +363,6 @@ def analyse(text: str, name: str, chars: bool = False) -> dict:
         "checkpoint": name,
         "stage": c.extra.get("stage"),
         "step": c.extra.get("step"),
-        "licence_mode": c.extra.get("licence_mode"),
         "commercial_use": c.extra.get("commercial_use"),
         "depth": r.depth,
         "chars": chars,
@@ -347,10 +371,7 @@ def analyse(text: str, name: str, chars: bool = False) -> dict:
                    for k in sorted(r.emo)],
         "focus": _permille(r.focus[:len(r.cells)]),
         "guesses": r.guesses,
-        "labels": LABELS,
-        "palette": [list(entry) for entry in c.palette],
-        "emotion_colours": emotion_colours(c.extra.get("licence_mode")),
-        "thresholds": c.thresholds,
+        **_model_fields(c),
     }
 
 
@@ -359,10 +380,7 @@ def face(data: bytes, name: str) -> dict:
     as one window of its 125 depth-3 branches. Emotions and colour weights of the whole face after
     each layer (thousandths), and each branch's weight in the final pooling (focus)."""
     from ..emotion.faces import picture_tokens
-    try:
-        unit = Unit.from_image(io.BytesIO(data), side=125, mode="gray256")
-    except Exception as e:  # Pillow raises various errors for files it cannot read
-        raise ValueError("that file is not a picture this viewer can read") from e
+    unit = _picture_unit(data, "gray256")
     with _model_lock:
         c = _colourer(name)
         if not c.model.pictures:
@@ -378,10 +396,7 @@ def face(data: bytes, name: str) -> dict:
                 col.append(_permille(k[0, 0].softmax(-1).numpy()))
             score = c.model.pool_score(states[-1][0]).squeeze(-1).softmax(-1)
             focus = _permille((score / score.max()).numpy())
-    return {"checkpoint": name, "emo": emo, "col": col, "focus": focus, "labels": LABELS,
-            "palette": [list(entry) for entry in c.palette], "thresholds": c.thresholds,
-            "emotion_colours": emotion_colours(c.extra.get("licence_mode")),
-            "licence_mode": c.extra.get("licence_mode")}
+    return {"checkpoint": name, "emo": emo, "col": col, "focus": focus, **_model_fields(c)}
 
 
 def window_guesses(text: str, name: str, start: int, chars: bool = False) -> dict:
@@ -424,10 +439,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         q = self._query()
         try:
-            if self.route in ("/", "/index.html"):
-                return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
-            if self.route in ("/talk", "/talk.html"):
-                return self._send(200, TALK_PAGE.read_bytes(), "text/html; charset=utf-8")
+            if self.route in PAGES:
+                page = STATIC / PAGES[self.route]
+                return self._send(200, page.read_bytes(), TYPES[page.suffix])
             routes = {
                 "/api/checkpoints": checkpoints,
                 "/api/status": lambda: status(int(q.get("since", 0))),
@@ -447,25 +461,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if self.route == "/api/image":
+            if self.route in ("/api/image", "/api/face"):
                 if not 0 < size <= MAX_IMAGE_BYTES:
                     raise ValueError(f"send a picture of up to {MAX_IMAGE_BYTES // 2**20} MB")
-                return self._json(picture(self.rfile.read(size), self._query().get("mode", "rgb64")))
-            if self.route == "/api/face":
-                if not 0 < size <= MAX_IMAGE_BYTES:
-                    raise ValueError(f"send a picture of up to {MAX_IMAGE_BYTES // 2**20} MB")
-                name = self._query().get("checkpoint", "")
-                if name not in CHECKPOINTS or not (MODEL_DIR / CHECKPOINTS[name]).exists():
-                    raise ValueError(f"checkpoint '{name}' is not available yet")
-                return self._json(face(self.rfile.read(size), name))
+                q = self._query()
+                if self.route == "/api/image":
+                    return self._json(picture(self.rfile.read(size), q.get("mode", "rgb64")))
+                return self._json(face(self.rfile.read(size), _available(q.get("checkpoint", ""))))
             if self.route not in ("/api/analyse", "/api/guesses", "/api/talk"):
                 return self._json({"error": "not found"}, 404)
             body = json.loads(self.rfile.read(size) or b"{}")
             if self.route == "/api/talk":
                 return self._json(talk.send(str(body.get("text", "")), body.get("paint") or {}, author="you"))
-            name = body.get("checkpoint") or "final"
-            if name not in CHECKPOINTS or not (MODEL_DIR / CHECKPOINTS[name]).exists():
-                raise ValueError(f"checkpoint '{name}' is not available yet")
+            name = _available(body.get("checkpoint") or "final")
             text, chars = body.get("text", ""), bool(body.get("chars"))
             if self.route == "/api/guesses":
                 return self._json(window_guesses(text, name, int(body.get("start", 0)), chars))
