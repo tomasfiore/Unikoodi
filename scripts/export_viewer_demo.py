@@ -144,7 +144,7 @@ def main(argv=None):
     ap.add_argument("--out", default=str(OUT))
     args = ap.parse_args(argv)
 
-    from unikoodi.emotion import UnitColourer             # torch: only when actually exporting
+    from unikoodi.emotion import UnitColourer  # torch: only when actually exporting
     from unikoodi.emotion.config import EMOTION_COLOURS
     from unikoodi.emotion.config import LABELS as MODEL_LABELS
     if list(MODEL_LABELS) != LABELS:
